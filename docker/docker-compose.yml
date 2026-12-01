@@ -66,6 +66,10 @@ services:
     ports:
       - "16686:16686"
       - "14318:4318"
+    volumes:
+      - ./jaeger/ui-config.json:/etc/jaeger/ui-config.json:ro
+    command:
+      - '--query.ui-config=/etc/jaeger/ui-config.json'
     environment:
       - COLLECTOR_OTLP_ENABLED=true
     restart: unless-stopped

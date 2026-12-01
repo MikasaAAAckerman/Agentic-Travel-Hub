@@ -52,16 +52,24 @@ import java.util.concurrent.Executors;
 @Service
 public class PdfIngestService {
 
-    /** PDF 分块的 ES 索引名（BM25 稀疏召回） */
+    /**
+     * PDF 分块的 ES 索引名（BM25 稀疏召回）
+     */
     public static final String PDF_ES_INDEX = "travel_pdf_chunks";
 
-    /** 文本分块所在的 PGVector 表 */
+    /**
+     * 文本分块所在的 PGVector 表
+     */
     private static final String TEXT_VECTOR_TABLE = "travel_hub_vectors";
 
-    /** 页面图片向量表（阶段 3 使用，删除时一并清理） */
+    /**
+     * 页面图片向量表（阶段 3 使用，删除时一并清理）
+     */
     private static final String IMAGE_VECTOR_TABLE = "travel_pdf_images";
 
-    /** 向量写入批大小（DashScope Embedding 单次上限 25） */
+    /**
+     * 向量写入批大小（DashScope Embedding 单次上限 25）
+     */
     private static final int VECTOR_BATCH_SIZE = 20;
 
     private final VectorStore vectorStore;
@@ -72,13 +80,19 @@ public class PdfIngestService {
     private final PdfDocumentRepository pdfDocumentRepository;
     private final PdfEsIndexer pdfEsIndexer;
 
-    /** 页面图片向量库（可选：配置了多模态向量模型才有 bean） */
+    /**
+     * 页面图片向量库（可选：配置了多模态向量模型才有 bean）
+     */
     private final ObjectProvider<PdfImageVectorStore> pdfImageVectorStoreProvider;
 
-    /** 视觉模型（可选：配置了 agent-model.vision 才有 bean），用于生成页面图文描述 */
+    /**
+     * 视觉模型（可选：配置了 agent-model.vision 才有 bean），用于生成页面图文描述
+     */
     private final ObjectProvider<ChatClient> visionClientProvider;
 
-    /** 入库线程池（守护线程，2 并发够用） */
+    /**
+     * 入库线程池（守护线程，2 并发够用）
+     */
     private final ExecutorService ingestExecutor = Executors.newFixedThreadPool(2, r -> {
         Thread t = new Thread(r, "pdf-ingest");
         t.setDaemon(true);
@@ -210,6 +224,7 @@ public class PdfIngestService {
      * <p>未配置多模态向量模型时整段跳过（PDF 链路降级为纯文本）。
      */
     private void vectorizePageImages(String docId, String fileName, List<String> pageImagePaths) {
+        log.info(" 文件 {} 准备开始进行向量化解析 ", fileName);
         PdfImageVectorStore imageStore = pdfImageVectorStoreProvider.getIfAvailable();
         if (imageStore == null) {
             log.info("[PdfIngest] 未配置多模态向量模型，跳过图片向量化 | docId={}", docId);
@@ -225,12 +240,14 @@ public class PdfIngestService {
         for (int i = 0; i < pageImagePaths.size(); i++) {
             int page = i + 1;
             String imagePath = pageImagePaths.get(i);
-
+            log.info(" 文件 {} 第 {} 页解析中", fileName, page);
+            long startTime = System.currentTimeMillis();
             // 图片的"文本侧身"：VLM 生成页面图文描述（表格转 markdown、图表说结论）
             String description = visionClient != null
                     ? describePage(visionClient, imagePath, page)
                     : "第 " + page + " 页";
-
+            long endTime = System.currentTimeMillis();
+            log.info(" 文件 {} 第 {} 页解析成功，耗时 {} s", fileName, page, (endTime - startTime) / 1000);
             Map<String, Object> metadata = new HashMap<>();
             metadata.put("type", "pdf_image");
             metadata.put("docId", docId);
