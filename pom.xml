@@ -34,6 +34,7 @@
         <spring-mcp.version>1.1.3</spring-mcp.version>
         <spring-ai-pgvector.version>1.1.5</spring-ai-pgvector.version>
         <pdfbox.version>3.0.3</pdfbox.version>
+        <jsqlparser.version>4.9</jsqlparser.version>
     </properties>
 
     <dependencies>
@@ -163,6 +164,12 @@
                 <version>${log4j.version}</version>
                 <scope>compile</scope>
             </dependency>
+            <!-- JSqlParser：v3 Text-to-SQL AST 解析、白名单校验与租户条件重写 -->
+            <dependency>
+                <groupId>com.github.jsqlparser</groupId>
+                <artifactId>jsqlparser</artifactId>
+                <version>${jsqlparser.version}</version>
+            </dependency>
 
 
 
@@ -179,6 +186,7 @@
                     <source>21</source>
                     <target>21</target>
                     <encoding>UTF-8</encoding>
+                    <parameters>true</parameters>
                 </configuration>
             </plugin>
             <plugin>

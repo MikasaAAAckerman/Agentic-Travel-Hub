@@ -64,6 +64,12 @@
             <artifactId>pdfbox</artifactId>
         </dependency>
 
+        <!-- v3 Text-to-SQL：SQL AST 解析校验与租户隔离重写 -->
+        <dependency>
+            <groupId>com.github.jsqlparser</groupId>
+            <artifactId>jsqlparser</artifactId>
+        </dependency>
+
         <!-- ================================== Spring boot相关 ================================== -->
         <!-- Spring断路器 -->
         <dependency>
