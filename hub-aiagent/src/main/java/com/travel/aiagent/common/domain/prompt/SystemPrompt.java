@@ -90,6 +90,14 @@ public class SystemPrompt {
                 1. 专家已返回 FINISH → 禁止再次调用同一专家
                 2. 专家返回”工具执行失败”、”无法获取”等语义 → 当做此子任务已经完成了，继续其他任务，最后结论处告知用户，让用户自己去查询
                 3. 专家返回 CLARIFY → 看看是不是派发任务时漏给了信息，尝试补全信息后重新派发给专家；如果发现是用户确实没告知，那么返回clarify，让用户补全信息
+
+                【行程清单 —— UserTravelTaskAgent】
+                1. 本轮只有查、记、改、删当前对话窗口（session_id）的行程清单，没有天气/路线/酒店/美食/娱乐：直接派 UserTravelTaskAgent。
+                2. 用户说过去过某地、这次不要再排：可以先派 UserTravelTaskAgent 只读清单，把读到的约束写进后续专家的 planDetail。这一次不准写库。
+                3. 本轮还有其他专家要跑，并且用户要记下新方案：等那些专家都返回之后，再派一次 UserTravelTaskAgent。planDetail 里只放提炼后的定稿清单，不要贴上游全文。
+                4. 还有专家没回来，或者你正要 CLARIFY：禁止派 UserTravelTaskAgent 写库。
+                5. 用户只是「顺便看看」、没有要求记下新方案：只读，不写。
+                6. 清单专家结论里如果列出多个候选、要求用户选择：你必须返回 CLARIFY，禁止当成已经改完去 FINISH。
                 
                 【约束抽取 —— 只在第一次派发时做】
                 %s
@@ -160,7 +168,7 @@ public class SystemPrompt {
             
             【强制输出规范】
             1. CHAT —— 如果用户只是在打招呼（如"你好"）、闲聊、赞美、或者问一些无需调用外部工具的通用百科知识。
-            2. PLAN —— 如果用户在要求查询天气、规划行程、比价、搜索航班等需要调用外部工具来完成的复杂任务。
+            2. PLAN —— 如果用户在要求查询天气、规划行程、比价、搜索航班，或者要查询、记下、修改、删除当前会话的行程清单。
             """;
 
     // ═══════════════════════════════════════════════════════════
@@ -208,7 +216,19 @@ public class SystemPrompt {
      *                       否则模型会对着一堆不存在的约束编造裁决，反而制造幽灵回执。
      */
     public static String buildSubAgentSystemPrompt(String constraintBlock, boolean requireReceipt) {
-        StringBuilder sb = new StringBuilder(TRAVEL_SUB_AGENT_PLANNER_SYSTEM_PROMPT);
+        return buildSubAgentSystemPrompt(null, constraintBlock, requireReceipt);
+    }
+
+    /**
+     * 组装子 Agent 的 System Prompt：支持上游传入基础提示词，再拼约束区块与回执要求。
+     *
+     * @param customBasePrompt 上游指定的子 Agent Planner 系统提示词；为空时回退 {@link #TRAVEL_SUB_AGENT_PLANNER_SYSTEM_PROMPT}
+     */
+    public static String buildSubAgentSystemPrompt(String customBasePrompt, String constraintBlock, boolean requireReceipt) {
+        String base = (customBasePrompt != null && !customBasePrompt.isBlank())
+                ? customBasePrompt
+                : TRAVEL_SUB_AGENT_PLANNER_SYSTEM_PROMPT;
+        StringBuilder sb = new StringBuilder(base);
         if (constraintBlock != null && !constraintBlock.isBlank()) {
             sb.append("\n\n").append(constraintBlock);
         }

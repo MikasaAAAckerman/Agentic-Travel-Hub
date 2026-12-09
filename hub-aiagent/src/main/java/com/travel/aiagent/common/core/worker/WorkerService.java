@@ -24,7 +24,9 @@ import org.springframework.ai.document.Document;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.rag.Query;
 import org.springframework.ai.support.ToolCallbacks;
+import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
@@ -50,26 +52,52 @@ public class WorkerService {
     private final LlmCallLogService llmCallLogService;
 
     /**
-     * toolName → ToolCallback 映射表
+     * toolName → ToolCallback 映射表（全局 RAG 域工具）
      */
     private final Map<String, ToolCallback> globalToolRegistry = new HashMap<>();
+
+    /**
+     * fixedToolGroup → 该分组允许的专属 ToolCallback 集合（绕过全局 RAG，互不污染）
+     */
+    private final Map<String, Map<String, ToolCallback>> fixedToolGroups = new HashMap<>();
 
     public WorkerService(
             @Qualifier("workerClient") ChatClient workerClient,
             ToolRagChannel toolRagChannel,
             LlmCallLogService llmCallLogService,
             List<IAgentTool> allAgentTools) {
+        this(workerClient, toolRagChannel, llmCallLogService, allAgentTools, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public WorkerService(
+            @Qualifier("workerClient") ChatClient workerClient,
+            ToolRagChannel toolRagChannel,
+            LlmCallLogService llmCallLogService,
+            List<IAgentTool> allAgentTools,
+            ObjectProvider<List<FixedToolProvider>> fixedToolProviders) {
         log.info("[Worker] 初始化 WorkerService | ragChannel={}", toolRagChannel.getChannelName());
         this.workerClient = workerClient;
         this.toolRagChannel = toolRagChannel;
         this.llmCallLogService = llmCallLogService;
-        for (IAgentTool toolBean : allAgentTools) {
-            ToolCallback[] callbacks = ToolCallbacks.from(toolBean);
-            for (ToolCallback cb : callbacks) {
-                globalToolRegistry.put(cb.getToolDefinition().name(), cb);
+        if (allAgentTools != null) {
+            for (IAgentTool toolBean : allAgentTools) {
+                ToolCallback[] callbacks = ToolCallbacks.from(toolBean);
+                for (ToolCallback cb : callbacks) {
+                    globalToolRegistry.put(cb.getToolDefinition().name(), cb);
+                }
             }
         }
-        log.info("[Worker] 工具注册完成 | totalTools={}", globalToolRegistry.size());
+        List<FixedToolProvider> providers = fixedToolProviders != null ? fixedToolProviders.getIfAvailable(List::of) : List.of();
+        for (FixedToolProvider provider : providers) {
+            Map<String, ToolCallback> groupMap = new LinkedHashMap<>();
+            for (ToolCallback cb : ToolCallbacks.from(provider.toolBean())) {
+                groupMap.put(cb.getToolDefinition().name(), cb);
+            }
+            fixedToolGroups.put(provider.groupName(), groupMap);
+            log.info("[Worker] 注册固定工具组 | group={} | tools={}", provider.groupName(), groupMap.keySet());
+        }
+        log.info("[Worker] 工具注册完成 | totalGlobalTools={} | fixedGroups={}", globalToolRegistry.size(), fixedToolGroups.keySet());
     }
 
     /**
@@ -187,42 +215,91 @@ public class WorkerService {
 
 
     public WorkDetailVO doWorkWithRagParallel(PlanDetailVO planDetailVO) {
-        // 通过 RAG 找到 ToolCallBackSet
+        return doWorkWithRagParallel(planDetailVO, Map.of());
+    }
+
+    /**
+     * @param toolContextValues 调用方显式传入的身份，至少应含 userId / sessionId。空 map 表示旧入口没有身份。
+     */
+    public WorkDetailVO doWorkWithRagParallel(PlanDetailVO planDetailVO, Map<String, Object> toolContextValues) {
+        return executeWork(planDetailVO, null, null, toolContextValues);
+    }
+
+    /**
+     * 统一 Worker 执行引擎（支持上游自定义 SystemPrompt + 固定工具组隔离 / 全局 RAG 双模式）。
+     *
+     * @param planDetailVO         待执行的子步骤计划
+     * @param systemPromptOverride 上游传入的 Worker SystemPrompt；为空时使用 {@link SystemPrompt#TRAVEL_WORKER_SYSTEM_PROMPT}
+     * @param fixedToolGroup       专属固定工具组名；非空时跳过全局 RAG 检索并严格限定只可调用该组内工具
+     * @param toolContextValues    显式透传给工具的身份上下文（userId / sessionId / chatId / traceId）
+     */
+    public WorkDetailVO executeWork(PlanDetailVO planDetailVO,
+                                    String systemPromptOverride,
+                                    String fixedToolGroup,
+                                    Map<String, Object> toolContextValues) {
+        final Map<String, Object> contextMap = toolContextValues == null ? Map.of() : toolContextValues;
+        final ToolContext toolContext = new ToolContext(contextMap);
+
         AgentMDC.setEventType(AgentEventType.WORKER_INPUT.getType());
         AgentMDC.setPlannerInput(planDetailVO.getPlanDetail());
-        log.info("[Worker] doWorkWithRagParallel启动 | plan={}", JSON.toJSONString(planDetailVO));
+        log.info("[Worker] executeWork 启动 | fixedToolGroup={} | plan={}", fixedToolGroup, JSON.toJSONString(planDetailVO));
         if (planDetailVO.getPlanDetail() == null) {
             return new WorkDetailVO(false, "计划为空，无法执行计划，请重新规划当前步骤的计划吧");
         }
-        Query query = new Query(planDetailVO.getPlanDetail());
 
-        List<Document> toolDocumentList = toolRagChannel.retrieve(query);
-        List<String> toolBeanList = SpringAIDocumentUtils.getToolBeanList(toolDocumentList, SpringAIDocumentUtils.TOOL_NAME_PATTERN);
-        Set<ToolCallback> selectedCallbacks = new HashSet<>();
-        for (String toolName : toolBeanList) {
-            ToolCallback cb = globalToolRegistry.get(toolName);
-            if (cb != null) {
-                selectedCallbacks.add(cb);
-            } else {
-                log.warn("[Worker] 知识库检索到工具但未注册 | toolName={}", toolName);
+        final Map<String, ToolCallback> activeToolLookup;
+        final List<String> activeToolNames;
+        if (fixedToolGroup != null && !fixedToolGroup.isBlank()) {
+            Map<String, ToolCallback> groupMap = fixedToolGroups.get(fixedToolGroup);
+            if (groupMap == null || groupMap.isEmpty()) {
+                log.error("[Worker] 固定工具组未注册或为空 | fixedToolGroup={}", fixedToolGroup);
+                return new WorkDetailVO(false, "工具组未注册：" + fixedToolGroup);
             }
+            activeToolLookup = groupMap;
+            activeToolNames = new ArrayList<>(groupMap.keySet());
+            AgentMDC.setToolNames(String.join(",", activeToolNames));
+            AgentMDC.setEventType(AgentEventType.TOOL_DETAIL.getType());
+            log.info("[Worker] 跳过RAG，使用固定工具组 | group={} | tools={}", fixedToolGroup, activeToolNames);
+        } else {
+            Query query = new Query(planDetailVO.getPlanDetail());
+            List<Document> toolDocumentList = toolRagChannel.retrieve(query);
+            List<String> toolBeanList = SpringAIDocumentUtils.getToolBeanList(toolDocumentList, SpringAIDocumentUtils.TOOL_NAME_PATTERN);
+            Map<String, ToolCallback> matchedMap = new LinkedHashMap<>();
+            for (String toolName : toolBeanList) {
+                ToolCallback cb = globalToolRegistry.get(toolName);
+                if (cb != null) {
+                    matchedMap.put(toolName, cb);
+                } else {
+                    log.warn("[Worker] 知识库检索到工具但未注册 | toolName={}", toolName);
+                }
+            }
+            activeToolLookup = matchedMap;
+            activeToolNames = toolBeanList;
+            AgentMDC.setToolNames(String.join(",", toolBeanList));
+            AgentMDC.setEventType(AgentEventType.TOOL_DETAIL.getType());
+            log.info("[Worker] RAG检索完成 | matchedTools={} | toolNames={}", matchedMap.size(), toolBeanList);
         }
 
-        AgentMDC.setToolNames(String.join(",", toolBeanList));
-        AgentMDC.setEventType(AgentEventType.TOOL_DETAIL.getType());
-        log.info("[Worker] RAG检索完成 | matchedTools={} | toolNames={}", selectedCallbacks.size(), toolBeanList);
+        String effectiveSystemPrompt = (systemPromptOverride != null && !systemPromptOverride.isBlank())
+                ? systemPromptOverride
+                : SystemPrompt.TRAVEL_WORKER_SYSTEM_PROMPT;
 
-        // 新增chatOption，关闭工具自动执行 https://springdoc.cn/spring-ai/api/tools.html#_%E7%94%A8%E6%88%B7%E6%8E%A7%E5%88%B6%E7%9A%84%E5%B7%A5%E5%85%B7%E6%89%A7%E8%A1%8C
+        // 固定工具模式下若有当前轮次 chatId，补充到用户指令中供诸如 `chat_id < 当前轮` 场景使用
+        String workerUserPrompt = "执行计划：" + planDetailVO.getPlanDetail();
+        if (fixedToolGroup != null && !fixedToolGroup.isBlank() && contextMap.get("chatId") != null) {
+            workerUserPrompt += "\n[系统上下文：当前对话轮次 chat_id = " + contextMap.get("chatId") + "]";
+        }
+
+        // 关闭工具自动执行，统一由并行池调度 + 透传 ToolContext
         ChatOptions chatOptions = ToolCallingChatOptions.builder()
-                .toolCallbacks(new ArrayList<>(selectedCallbacks))
-                .internalToolExecutionEnabled(false) // 关闭工具自动执行
+                .toolCallbacks(new ArrayList<>(activeToolLookup.values()))
+                .internalToolExecutionEnabled(false)
                 .build();
 
-        // 将配置了工具不许自动执行的option挂载给chatClient
         ChatResponse chatResponse = workerClient.prompt()
-                .system(SystemPrompt.TRAVEL_WORKER_SYSTEM_PROMPT) //
-                .user("执行计划：" + planDetailVO.getPlanDetail())
-                .options(chatOptions)   // 将关闭工具自动执行的Option注入进来
+                .system(effectiveSystemPrompt)
+                .user(workerUserPrompt)
+                .options(chatOptions)
                 .call()
                 .chatResponse();
 
@@ -236,14 +313,14 @@ public class WorkerService {
 
             List<CompletableFuture<ToolResponseMessage.ToolResponse>> futures = assistantMessage.getToolCalls().stream()
                     .map(toolCall -> CompletableFuture.supplyAsync(() -> {
-                        ToolCallback cb = globalToolRegistry.get(toolCall.name());
+                        ToolCallback cb = activeToolLookup.get(toolCall.name());
                         if (cb == null) {
-                            log.warn("[Worker-并发] 工具未注册 | name={}", toolCall.name());
-                            return new ToolResponseMessage.ToolResponse(toolCall.id(), toolCall.name(), "工具未注册");
+                            log.warn("[Worker-并发] 工具未在本次允许集合中 | name={}", toolCall.name());
+                            return new ToolResponseMessage.ToolResponse(toolCall.id(), toolCall.name(), "工具未注册或无权限调用");
                         }
                         try {
                             log.info("[Worker-并发] 开始调用工具 | name={} | args={}", toolCall.name(), toolCall.arguments());
-                            String result = cb.call(toolCall.arguments());
+                            String result = cb.call(toolCall.arguments(), toolContext);
                             AgentMDC.setEventType(AgentEventType.TOOL_FINISH.getType());
                             log.info("[Worker-并发] 工具调用完成 | name={} | resultLength={}", toolCall.name(), result != null ? result.length() : 0);
                             return new ToolResponseMessage.ToolResponse(toolCall.id(), toolCall.name(), result);
@@ -254,7 +331,7 @@ public class WorkerService {
                     }, parallelThreadPool))
                     .toList();
 
-            // 4. 全员集合！30s 超时兜底，单个卡死不拖死全图
+            // 全员集合！60s 超时兜底，单个卡死不拖死全图
             List<ToolResponseMessage.ToolResponse> results = futures.stream()
                     .map(f -> {
                         try {
@@ -269,17 +346,15 @@ public class WorkerService {
                     })
                     .collect(Collectors.toList());
 
-            // C：工具失败信号硬化 —— 统计是否有工具真正成功（返回非失败内容）
-            // 之前 success 恒为 true，导致「搜索失败」被当成正常结果，planner 误以为还能再查到数据
             boolean anyToolSucceeded = results.stream()
                     .anyMatch(r -> !isToolResultFailed(r.responseData()));
 
-            // 5. 汇总推理（不带 toolCallbacks，告诉 Qwen 只总结别调工具）
+            // 汇总推理（不带 toolCallbacks，告诉 Qwen 只总结别调工具）
             ChatOptions summaryOptions = ToolCallingChatOptions.builder()
                     .internalToolExecutionEnabled(false)
                     .build();
             List<Message> messages = List.of(
-                    new UserMessage(planDetailVO.getPlanDetail()),
+                    new UserMessage(workerUserPrompt),
                     assistantMessage,
                     ToolResponseMessage.builder()
                             .responses(results)
@@ -298,13 +373,11 @@ public class WorkerService {
             String finalAnswer = finalResponse.getResult().getOutput().getText();
             WorkDetailVO workDetailVO = new WorkDetailVO(anyToolSucceeded, finalAnswer);
 
-            // 记一条 worker 调用日志：并发路径原先不落日志，导致 llm_call_log 缺 worker 行、
-            // 按 chat_history_id 重放时看不到工具细节，本轮 token 也会少算
             llmCallLogService.recordWorkerCall(
-                    "Worker",
+                    fixedToolGroup != null && !fixedToolGroup.isBlank() ? fixedToolGroup + "-Worker" : "Worker",
                     "v3",
-                    SystemPrompt.WORKER_SUMMARY_SYSTEM_PROMPT,
-                    planDetailVO.getPlanDetail(),
+                    effectiveSystemPrompt,
+                    workerUserPrompt,
                     finalAnswer,
                     JSON.toJSONString(assistantMessage.getToolCalls()),
                     JSON.toJSONString(results),
@@ -317,14 +390,28 @@ public class WorkerService {
 
             AgentMDC.setEventType(AgentEventType.WORKER_OUTPUT.getType());
             AgentMDC.setWorkerConclusion(finalAnswer);
-            log.info("[Worker] RAG任务执行完成 | success={} | conclusion={}", workDetailVO.isSuccess(), finalAnswer);
+            log.info("[Worker] 执行完成 | success={} | conclusion={}", workDetailVO.isSuccess(), finalAnswer);
 
             AgentMDC.clearContentContext();
             return workDetailVO;
         }
 
-        // 无工具调用时直接返回 LLM 回复
+        // 无工具调用时直接返回 LLM 回复并记日志
         String directAnswer = assistantMessage.getText();
+        llmCallLogService.recordWorkerCall(
+                fixedToolGroup != null && !fixedToolGroup.isBlank() ? fixedToolGroup + "-Worker" : "Worker",
+                "v3",
+                effectiveSystemPrompt,
+                workerUserPrompt,
+                directAnswer,
+                "[]",
+                "[]",
+                0L,
+                true,
+                null,
+                promptTokensOf(chatResponse),
+                completionTokensOf(chatResponse)
+        );
         AgentMDC.setEventType(AgentEventType.WORKER_OUTPUT.getType());
         AgentMDC.setWorkerConclusion(directAnswer);
         log.info("[Worker] 无工具调用，直接返回LLM回复 | conclusion={}", directAnswer);
@@ -337,9 +424,10 @@ public class WorkerService {
     // 工具返回失败文本/空结果时，判定为失败（不再靠 prompt 关键词让 LLM 自己猜）
     // ═══════════════════════════════════════════════════════════
 
-    /** 工具失败信号关键词（覆盖 Tavily「搜索失败，未能获取到结果」等兜底文案） */
+    /** 工具失败信号关键词（覆盖 Tavily「搜索失败，未能获取到结果」等兜底文案与 SQL 安全拒绝） */
     private static final List<String> TOOL_FAILURE_KEYWORDS = List.of(
             "搜索失败", "未能获取", "无法获取", "工具异常", "工具未注册", "工具执行超时",
+            "查询被拒绝", "替换失败", "改状态失败", "删除失败",
             "QPS", "访问限制", "抱歉", "超时", "未找到", "无结果", "失败", "错误"
     );
 

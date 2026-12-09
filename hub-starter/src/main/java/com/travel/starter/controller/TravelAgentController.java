@@ -1,5 +1,6 @@
 package com.travel.starter.controller;
 
+import com.travel.aiagent.auth.UserContext;
 import com.travel.aiagent.common.memory.ShortTermMemory;
 import com.travel.aiagent.common.router.IntentRecognitionRouter;
 import com.travel.aiagent.common.session.AgentSession;
@@ -71,8 +72,9 @@ public class TravelAgentController {
     @GetMapping(value = "/chat/stream/v0", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<String> chatStreamV0(
             @RequestParam("prompt") String prompt,
-            @RequestParam(value = "sessionId", defaultValue = "default_session_123") String sessionId,
-            @RequestParam(value = "chatId", defaultValue = "default_chatId_ryqqubghkjnad") String chatId) {
+            @RequestParam(value = "sessionId", defaultValue = "session_001") String sessionId) {
+        // 在 servlet 线程上取出登录用户。下面的 Flux 跑在 boundedElastic，ThreadLocal 已经没了。
+        final String userId = UserContext.require().sessionKey();
 
         return Flux.<String>create(sink -> {
             try {
@@ -80,10 +82,10 @@ public class TravelAgentController {
                 if (intent.equals("PLAN")) {
                     log.info("[V0] ReAct 引擎启动");
                     sink.next("✨ [V0 · ReAct] 收到任务，红豆开始规划喵！\n\n");
-                    shortTermMemory.addUserTalking(sessionId, chatId, prompt);
-                    String history = shortTermMemory.getMemoryByUserIdAndChatId(sessionId, chatId);
+                    shortTermMemory.addUserTalking(userId, sessionId, prompt);
+                    String history = shortTermMemory.getMemoryByUserIdAndSessionId(userId, sessionId);
                     String result = v0Engine.execute(prompt, history, sink::next);
-                    shortTermMemory.addAgentTalking(sessionId, chatId, result);
+                    shortTermMemory.addAgentTalking(userId, sessionId, result);
                     sink.next("\n🎉 最终规划完成：\n" + result);
                 } else {
                     log.info("[V0] 闲聊模式");
@@ -104,8 +106,8 @@ public class TravelAgentController {
     @GetMapping(value = "/chat/stream/v1", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<String> chatStreamV1(
             @RequestParam("prompt") String prompt,
-            @RequestParam(value = "sessionId", defaultValue = "default_session_123") String sessionId,
-            @RequestParam(value = "chatId", defaultValue = "default_chatId_ryqqubghkjnad") String chatId) {
+            @RequestParam(value = "sessionId", defaultValue = "session_001") String sessionId) {
+        final String userId = UserContext.require().sessionKey();
 
         return Flux.<String>create(sink -> {
             try {
@@ -113,10 +115,10 @@ public class TravelAgentController {
                 if (intent.equals("PLAN")) {
                     log.info("[V1] Graph 引擎启动");
                     sink.next("✨ [V1 · Graph] 收到任务，红豆开始规划喵！\n\n");
-                    shortTermMemory.addUserTalking(sessionId, chatId, prompt);
-                    String history = shortTermMemory.getMemoryByUserIdAndChatId(sessionId, chatId);
+                    shortTermMemory.addUserTalking(userId, sessionId, prompt);
+                    String history = shortTermMemory.getMemoryByUserIdAndSessionId(userId, sessionId);
                     String result = v1Engine.execute(prompt, history, sink::next);
-                    shortTermMemory.addAgentTalking(sessionId, chatId, result);
+                    shortTermMemory.addAgentTalking(userId, sessionId, result);
                     sink.next("\n🎉 最终规划完成：\n" + result);
                 } else {
                     log.info("[V1] 闲聊模式");
@@ -137,8 +139,8 @@ public class TravelAgentController {
     @GetMapping(value = "/chat/stream/v2", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<String> chatStreamV2(
             @RequestParam("prompt") String prompt,
-            @RequestParam(value = "sessionId", defaultValue = "default_session_123") String sessionId,
-            @RequestParam(value = "chatId", defaultValue = "default_chatId_ryqqubghkjnad") String chatId) {
+            @RequestParam(value = "sessionId", defaultValue = "session_001") String sessionId) {
+        final String userId = UserContext.require().sessionKey();
 
         return Flux.<String>create(sink -> {
             try {
@@ -146,10 +148,10 @@ public class TravelAgentController {
                 if (intent.equals("PLAN")) {
                     log.info("[V2] 多Agent 引擎启动");
                     sink.next("✨ [V2 · Multi-Agent] 收到任务，红豆调度专家团队中喵！\n\n");
-                    shortTermMemory.addUserTalking(sessionId, chatId, prompt);
-                    String history = shortTermMemory.getMemoryByUserIdAndChatId(sessionId, chatId);
+                    shortTermMemory.addUserTalking(userId, sessionId, prompt);
+                    String history = shortTermMemory.getMemoryByUserIdAndSessionId(userId, sessionId);
                     String result = v2Engine.execute(prompt, history, sink::next);
-                    shortTermMemory.addAgentTalking(sessionId, chatId, result);
+                    shortTermMemory.addAgentTalking(userId, sessionId, result);
                     sink.next("\n🎉 专家团队规划完成：\n" + result);
                 } else {
                     log.info("[V2] 闲聊模式");
@@ -170,14 +172,14 @@ public class TravelAgentController {
     @GetMapping(value = "/chat/stream/v3", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<String> chatStreamV3(
             @RequestParam("prompt") String prompt,
-            @RequestParam(value = "sessionId", defaultValue = "default_session_123") String sessionId,
-            @RequestParam(value = "chatId", defaultValue = "default_chatId_ryqqubghkjnad") String chatId,
+            @RequestParam(value = "sessionId", defaultValue = "session_001") String sessionId,
             @RequestParam(value = "traceId", required = false) String traceId) {
-        // 前端传入的会话级 traceId：设置进 MDC，并随 Graph State 穿透到 LLM 调用日志
+        // servlet 线程上取登录用户，再显式传给图。不接受请求参数里的 userId，也不把 ThreadLocal 丢进 boundedElastic。
+        final String userId = UserContext.require().sessionKey();
         if (traceId != null && !traceId.isBlank()) {
             AgentMDC.setTraceId(traceId);
         }
-        log.info("[V3] 收到请求 | traceId={}", traceId);
+        log.info("[V3] 收到请求 | userId={} | sessionId={} | traceId={}", userId, sessionId, traceId);
 
         String intent = intentRecognitionRouter.doIntentRecognition(prompt);
         if (!"PLAN".equals(intent)) {
@@ -185,14 +187,16 @@ public class TravelAgentController {
             return Flux.just(assistantClient.prompt().user(prompt).call().content());
         }
 
-        // traceId 透传：前端可传（会话级），缺省则生成，贯穿整条链路
+        // traceId 透传：前端可传（单次请求），缺省则生成，贯穿整条链路
         if (traceId == null || traceId.isBlank()) {
-            traceId = "tr-" + sessionId + "-" + System.currentTimeMillis();
+            traceId = "tr-" + userId + "-" + System.currentTimeMillis();
         }
         AgentMDC.setTraceId(traceId);
+        AgentMDC.setUserId(userId);
+        AgentMDC.setSessionId(sessionId);
 
         log.info("[V3] Graph多Agent 流式引擎启动 | traceId={}", traceId);
-        shortTermMemory.addUserTalking(sessionId, chatId, prompt);
+        shortTermMemory.addUserTalking(userId, sessionId, prompt);
 
         Sinks.Many<String> sink = Sinks.many().unicast().onBackpressureBuffer();
 
@@ -200,7 +204,8 @@ public class TravelAgentController {
         sink.tryEmitNext("✨ [V3 · Graph Multi-Agent] 两层Graph嵌套，红豆调度专家团队中喵！\n\n");
 
         // 图执行放独立线程，每到一个节点就 tryEmitNext 实时推给前端
-        Disposable disposable = v3Engine.executeStream(prompt, sessionId, chatId, traceId)
+        final String streamTraceId = traceId;
+        Disposable disposable = v3Engine.executeStream(prompt, userId, sessionId, streamTraceId)
                 .doOnNext(sink::tryEmitNext)
                 .doOnComplete(sink::tryEmitComplete)
                 .doOnError(e -> {
@@ -255,8 +260,7 @@ public class TravelAgentController {
 
     @GetMapping(value = "/memory/view", produces = MediaType.TEXT_PLAIN_VALUE)
     public String viewMemory(
-            @RequestParam(value = "sessionId", defaultValue = "hongdou_master") String sessionId,
-            @RequestParam(value = "chatId", defaultValue = "session_001") String chatId) {
-        return shortTermMemory.getMemoryByUserIdAndChatId(sessionId, chatId);
+            @RequestParam(value = "sessionId", defaultValue = "session_001") String sessionId) {
+        return shortTermMemory.getMemoryByUserIdAndSessionId(UserContext.require().sessionKey(), sessionId);
     }
 }

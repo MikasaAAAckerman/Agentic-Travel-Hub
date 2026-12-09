@@ -37,8 +37,8 @@ public class RoundMemory {
      *
      * @param userInput 用户输入
      */
-    public synchronized void startRound(String userId, String chatId, String userInput) {
-        String conversationId = getConversationId(userId, chatId);
+    public synchronized void startRound(String userId, String sessionId, String userInput) {
+        String conversationId = getConversationId(userId, sessionId);
         List<RoundVO> rounds = memory.computeIfAbsent(conversationId, k -> new ArrayList<>());
         RoundVO round = RoundVO.builder()
                 .round(rounds.size() + 1)
@@ -54,8 +54,8 @@ public class RoundMemory {
      *
      * @param finalReply 最终回复给用户的话
      */
-    public synchronized void finishRound(String userId, String chatId, String finalReply) {
-        String conversationId = getConversationId(userId, chatId);
+    public synchronized void finishRound(String userId, String sessionId, String finalReply) {
+        String conversationId = getConversationId(userId, sessionId);
         List<RoundVO> rounds = memory.get(conversationId);
         if (rounds == null || rounds.isEmpty()) {
             log.warn("[RoundMemory] 收轮失败：conversationId={} 无进行中的轮次", conversationId);
@@ -73,8 +73,8 @@ public class RoundMemory {
      * @param agent      哪个 subAgent
      * @param conclusion 执行结果全文（不摘要，保信息；是否失败由 LLM 自行理解）
      */
-    public synchronized void recordSubAgentResult(String userId, String chatId, String agent, String conclusion) {
-        String conversationId = getConversationId(userId, chatId);
+    public synchronized void recordSubAgentResult(String userId, String sessionId, String agent, String conclusion) {
+        String conversationId = getConversationId(userId, sessionId);
         List<RoundVO> rounds = memory.get(conversationId);
         if (rounds == null || rounds.isEmpty()) {
             log.warn("[RoundMemory] 记录 subAgent 结果失败：conversationId={} 无进行中的轮次", conversationId);
@@ -95,8 +95,8 @@ public class RoundMemory {
     /**
      * 获取该会话全部对话轮次（按 round 升序，返回不可变副本）。
      */
-    public synchronized List<RoundVO> getRounds(String userId, String chatId) {
-        List<RoundVO> rounds = memory.get(getConversationId(userId, chatId));
+    public synchronized List<RoundVO> getRounds(String userId, String sessionId) {
+        List<RoundVO> rounds = memory.get(getConversationId(userId, sessionId));
         if (rounds == null || rounds.isEmpty()) {
             return List.of();
         }
@@ -106,8 +106,8 @@ public class RoundMemory {
     /**
      * 调试视图：一轮一块，像 SillyTavern 那样逐轮排开。
      */
-    public synchronized String viewRounds(String userId, String chatId) {
-        List<RoundVO> rounds = getRounds(userId, chatId);
+    public synchronized String viewRounds(String userId, String sessionId) {
+        List<RoundVO> rounds = getRounds(userId, sessionId);
         if (rounds.isEmpty()) {
             return "暂无对话记忆，这是你们的初次对话";
         }
@@ -120,7 +120,7 @@ public class RoundMemory {
         return sb.toString();
     }
 
-    private String getConversationId(String userId, String chatId) {
-        return userId + "-" + chatId;
+    private String getConversationId(String userId, String sessionId) {
+        return userId + "-" + sessionId;
     }
 }

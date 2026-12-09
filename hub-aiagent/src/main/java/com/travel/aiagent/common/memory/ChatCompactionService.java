@@ -65,19 +65,20 @@ public class ChatCompactionService {
     /**
      * 按需压缩。任何异常都只记日志，不向调用方抛。
      *
-     * @param sessionId 会话ID（现阶段等同用户ID）
+     * @param userId    登录用户ID
+     * @param sessionId 对话窗口ID
      */
-    public void compactIfNeeded(String sessionId) {
+    public void compactIfNeeded(String userId, String sessionId) {
         try {
-            doCompact(sessionId);
+            doCompact(userId, sessionId);
         } catch (Exception e) {
-            log.warn("[Compaction] 压缩失败，保留原文 | sessionId={}", sessionId, e);
+            log.warn("[Compaction] 压缩失败，保留原文 | userId={} | sessionId={}", userId, sessionId, e);
         }
     }
 
-    private void doCompact(String sessionId) {
-        int visible = chatHistoryRepository.countVisible(sessionId);
-        int tokens = chatHistoryRepository.sumVisibleTokens(sessionId);
+    private void doCompact(String userId, String sessionId) {
+        int visible = chatHistoryRepository.countVisible(userId, sessionId);
+        int tokens = chatHistoryRepository.sumVisibleTokens(userId, sessionId);
 
         boolean overTokens = tokens > THRESHOLD_TOKENS;
         boolean overRounds = visible > MAX_VISIBLE_ROUNDS;
@@ -87,26 +88,26 @@ public class ChatCompactionService {
 
         int compactable = visible - KEEP_RECENT_ROUNDS;
         if (compactable < MIN_COMPACT_ROUNDS) {
-            log.info("[Compaction] 可压轮次不足，跳过 | sessionId={} | visible={} | keep={}",
-                    sessionId, visible, KEEP_RECENT_ROUNDS);
+            log.info("[Compaction] 可压轮次不足，跳过 | userId={} | sessionId={} | visible={} | keep={}",
+                    userId, sessionId, visible, KEEP_RECENT_ROUNDS);
             return;
         }
 
         int batch = Math.min(MAX_COMPACT_ROUNDS, Math.max(MIN_COMPACT_ROUNDS, compactable / 2));
-        List<ChatHistoryDO> covered = chatHistoryRepository.findVisibleOldest(sessionId, batch);
+        List<ChatHistoryDO> covered = chatHistoryRepository.findVisibleOldest(userId, sessionId, batch);
         if (covered.size() < MIN_COMPACT_ROUNDS) {
             return;
         }
 
         String summary = callModel(buildPrompt(covered));
         if (summary == null || summary.isBlank()) {
-            log.warn("[Compaction] 模型返回空摘要，放弃本次压缩 | sessionId={}", sessionId);
+            log.warn("[Compaction] 模型返回空摘要，放弃本次压缩 | userId={} | sessionId={}", userId, sessionId);
             return;
         }
 
-        long compactId = chatHistoryRepository.saveCompaction(sessionId, covered, summary.trim());
-        log.info("[Compaction] 压缩完成 | sessionId={} | 覆盖轮数={} | 压缩前可见token={} | 触发={} | compactId={} | 摘要长度={}",
-                sessionId, covered.size(), tokens, overTokens ? "token" : "轮数", compactId, summary.trim().length());
+        long compactId = chatHistoryRepository.saveCompaction(userId, sessionId, covered, summary.trim());
+        log.info("[Compaction] 压缩完成 | userId={} | sessionId={} | 覆盖轮数={} | 压缩前可见token={} | 触发={} | compactId={} | 摘要长度={}",
+                userId, sessionId, covered.size(), tokens, overTokens ? "token" : "轮数", compactId, summary.trim().length());
     }
 
     /** 单独抽出便于测试覆盖（不 mock ChatClient 的流式 API） */

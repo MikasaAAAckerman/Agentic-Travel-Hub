@@ -11,11 +11,11 @@ import java.time.LocalDateTime;
  * 聊天记录（数据库对象）—— 一行 = 一轮 = 我说了什么 + 最终回了什么。
  *
  * <p>它<b>不是</b>执行明细：subAgent 的中间输出不在这里，去 {@code llm_call_log}
- * 按 {@code chat_history_id} 查。
+ * 按 {@code chat_id}（即本表 {@code id}）查。
  *
  * <p>字段写入时机（每个字段只写一次）：
  * <ul>
- *   <li>{@code sessionId / traceId / userInput / createdAt} —— 请求进入时 INSERT</li>
+ *   <li>{@code userId / sessionId / traceId / userInput / createdAt} —— 请求进入时 INSERT</li>
  *   <li>{@code finalReply / finishReason / inputToken / outputToken / finishedAt} —— 收尾时 UPDATE</li>
  *   <li>{@code compactedBy / compactedAt} —— 压缩时 UPDATE</li>
  * </ul>
@@ -26,10 +26,13 @@ import java.time.LocalDateTime;
 @AllArgsConstructor
 public class ChatHistoryDO {
 
-    /** 主键 */
+    /** 主键（本轮对话 ID，即业务层 chat_id） */
     private Long id;
 
-    /** 会话ID（现阶段等同用户ID） */
+    /** 登录用户ID（user_account.id 十进制字符串） */
+    private String userId;
+
+    /** 对话窗口ID（如 session_001，窗口间隔离） */
     private String sessionId;
 
     /** 本轮请求的链路ID，同时作为幂等键 */

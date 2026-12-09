@@ -61,77 +61,77 @@ class ChatCompactionServiceTest {
     @Test
     @DisplayName("token 与轮数都没超 -> 什么都不做")
     void belowBothThresholdsDoesNothing() {
-        when(repository.sumVisibleTokens(anyString())).thenReturn(ChatCompactionService.THRESHOLD_TOKENS);
-        when(repository.countVisible(anyString())).thenReturn(ChatCompactionService.MAX_VISIBLE_ROUNDS);
+        when(repository.sumVisibleTokens(anyString(), anyString())).thenReturn(ChatCompactionService.THRESHOLD_TOKENS);
+        when(repository.countVisible(anyString(), anyString())).thenReturn(ChatCompactionService.MAX_VISIBLE_ROUNDS);
 
-        service.compactIfNeeded("s1");
+        service.compactIfNeeded("u1", "s1");
 
-        verify(repository, never()).saveCompaction(anyString(), anyList(), anyString());
+        verify(repository, never()).saveCompaction(anyString(), anyString(), anyList(), anyString());
     }
 
     @Test
     @DisplayName("token 很低但轮数超了 -> 照样压缩（token 汇总失败时的兜底）")
     void overRoundsTriggersCompaction() {
-        when(repository.sumVisibleTokens(anyString())).thenReturn(100);
-        when(repository.countVisible(anyString())).thenReturn(40);
-        when(repository.findVisibleOldest(eq("s1"), eq(ChatCompactionService.MAX_COMPACT_ROUNDS)))
+        when(repository.sumVisibleTokens(anyString(), anyString())).thenReturn(100);
+        when(repository.countVisible(anyString(), anyString())).thenReturn(40);
+        when(repository.findVisibleOldest(eq("u1"), eq("s1"), eq(ChatCompactionService.MAX_COMPACT_ROUNDS)))
                 .thenReturn(rounds(ChatCompactionService.MAX_COMPACT_ROUNDS));
-        when(repository.saveCompaction(anyString(), anyList(), anyString())).thenReturn(7L);
+        when(repository.saveCompaction(anyString(), anyString(), anyList(), anyString())).thenReturn(7L);
 
-        service.compactIfNeeded("s1");
+        service.compactIfNeeded("u1", "s1");
 
-        verify(repository).findVisibleOldest("s1", ChatCompactionService.MAX_COMPACT_ROUNDS);
-        verify(repository).saveCompaction(eq("s1"), anyList(), anyString());
+        verify(repository).findVisibleOldest("u1", "s1", ChatCompactionService.MAX_COMPACT_ROUNDS);
+        verify(repository).saveCompaction(eq("u1"), eq("s1"), anyList(), anyString());
     }
 
     @Test
     @DisplayName("可压轮次不足（要保留最近 4 轮）-> 跳过，不压")
     void keepsRecentRounds() {
-        when(repository.sumVisibleTokens(anyString())).thenReturn(9000);
+        when(repository.sumVisibleTokens(anyString(), anyString())).thenReturn(9000);
         // 可见 5 轮，保留 4 轮 -> 只可压 1 轮 < 最少 2 轮
-        when(repository.countVisible(anyString())).thenReturn(5);
+        when(repository.countVisible(anyString(), anyString())).thenReturn(5);
 
-        service.compactIfNeeded("s1");
+        service.compactIfNeeded("u1", "s1");
 
-        verify(repository, never()).saveCompaction(anyString(), anyList(), anyString());
+        verify(repository, never()).saveCompaction(anyString(), anyString(), anyList(), anyString());
     }
 
     @Test
     @DisplayName("超过阈值 -> 压最早的一半（10 轮留 4，可压 6，压 3）")
     void compactsOldestHalf() {
-        when(repository.sumVisibleTokens(anyString())).thenReturn(9000);
-        when(repository.countVisible(anyString())).thenReturn(10);
-        when(repository.findVisibleOldest(eq("s1"), eq(3))).thenReturn(rounds(3));
-        when(repository.saveCompaction(anyString(), anyList(), anyString())).thenReturn(42L);
+        when(repository.sumVisibleTokens(anyString(), anyString())).thenReturn(9000);
+        when(repository.countVisible(anyString(), anyString())).thenReturn(10);
+        when(repository.findVisibleOldest(eq("u1"), eq("s1"), eq(3))).thenReturn(rounds(3));
+        when(repository.saveCompaction(anyString(), anyString(), anyList(), anyString())).thenReturn(42L);
 
-        service.compactIfNeeded("s1");
+        service.compactIfNeeded("u1", "s1");
 
-        verify(repository).findVisibleOldest("s1", 3);
-        verify(repository).saveCompaction(eq("s1"), anyList(), eq("用户要避开海鲜；已确认 3 家餐厅。"));
+        verify(repository).findVisibleOldest("u1", "s1", 3);
+        verify(repository).saveCompaction(eq("u1"), eq("s1"), anyList(), eq("用户要避开海鲜；已确认 3 家餐厅。"));
     }
 
     @Test
     @DisplayName("模型返回空摘要 -> 不写库，保留原文")
     void blankSummaryIsDiscarded() {
         service.reply = "   ";
-        when(repository.sumVisibleTokens(anyString())).thenReturn(9000);
-        when(repository.countVisible(anyString())).thenReturn(10);
-        when(repository.findVisibleOldest(anyString(), anyInt())).thenReturn(rounds(3));
+        when(repository.sumVisibleTokens(anyString(), anyString())).thenReturn(9000);
+        when(repository.countVisible(anyString(), anyString())).thenReturn(10);
+        when(repository.findVisibleOldest(anyString(), anyString(), anyInt())).thenReturn(rounds(3));
 
-        service.compactIfNeeded("s1");
+        service.compactIfNeeded("u1", "s1");
 
-        verify(repository, never()).saveCompaction(anyString(), anyList(), anyString());
+        verify(repository, never()).saveCompaction(anyString(), anyString(), anyList(), anyString());
     }
 
     @Test
     @DisplayName("写库异常 -> 吞掉，不向调用方抛")
     void writeFailureIsSwallowed() {
-        when(repository.sumVisibleTokens(anyString())).thenReturn(9000);
-        when(repository.countVisible(anyString())).thenReturn(10);
-        when(repository.findVisibleOldest(anyString(), anyInt())).thenReturn(rounds(3));
-        when(repository.saveCompaction(anyString(), anyList(), anyString()))
+        when(repository.sumVisibleTokens(anyString(), anyString())).thenReturn(9000);
+        when(repository.countVisible(anyString(), anyString())).thenReturn(10);
+        when(repository.findVisibleOldest(anyString(), anyString(), anyInt())).thenReturn(rounds(3));
+        when(repository.saveCompaction(anyString(), anyString(), anyList(), anyString()))
                 .thenThrow(new IllegalStateException("并发压缩"));
 
-        assertThatCode(() -> service.compactIfNeeded("s1")).doesNotThrowAnyException();
+        assertThatCode(() -> service.compactIfNeeded("u1", "s1")).doesNotThrowAnyException();
     }
 }

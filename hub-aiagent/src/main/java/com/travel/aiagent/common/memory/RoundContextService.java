@@ -53,13 +53,13 @@ public class RoundContextService {
      * <p>顺序刻意与 {@code PlannerContextVO} 的字段声明保持一致：
      * 越早的历史越靠前，本轮内容最后 —— 这就是模型的时间轴。
      */
-    public PlannerMemory loadPlannerMemory(String userId, String chatId) {
-        String summary = loadSummary(userId);
+    public PlannerMemory loadPlannerMemory(String userId, String sessionId) {
+        String summary = loadSummary(userId, sessionId);
 
         List<RoundVO> history = new ArrayList<>(MAX_HISTORY_ROUNDS);
-        loadHistory(userId, history);
+        loadHistory(userId, sessionId, history);
 
-        List<SubAgentResultVO> currentResults = currentSubAgentResults(userId, chatId);
+        List<SubAgentResultVO> currentResults = currentSubAgentResults(userId, sessionId);
 
         return new PlannerMemory(summary, history, currentResults);
     }
@@ -72,12 +72,12 @@ public class RoundContextService {
      * <p>当前不做上限，也不做二轮压缩：摘要的收敛交给后续设计
      * （按摘要条数或 token 阈值触发二轮合并）。在那之前这里只负责"spliced"。
      */
-    private String loadSummary(String userId) {
+    private String loadSummary(String userId, String sessionId) {
         List<ChatHistoryCompactDO> compacts;
         try {
-            compacts = chatHistoryRepository.findCompacts(userId);
+            compacts = chatHistoryRepository.findCompacts(userId, sessionId);
         } catch (Exception e) {
-            log.error("[RoundContext] 读取摘要失败，按无摘要继续 | sessionId={}", userId, e);
+            log.error("[RoundContext] 读取摘要失败，按无摘要继续 | userId={} | sessionId={}", userId, sessionId, e);
             return null;
         }
         if (compacts == null || compacts.isEmpty()) {
@@ -100,8 +100,8 @@ public class RoundContextService {
     /**
      * 当前轮：只有"还没写最终回复"时才取它的执行结果。
      */
-    private List<SubAgentResultVO> currentSubAgentResults(String userId, String chatId) {
-        List<RoundVO> inMemory = roundMemory.getRounds(userId, chatId);
+    private List<SubAgentResultVO> currentSubAgentResults(String userId, String sessionId) {
+        List<RoundVO> inMemory = roundMemory.getRounds(userId, sessionId);
         if (inMemory == null || inMemory.isEmpty()) {
             return List.of();
         }
@@ -121,12 +121,12 @@ public class RoundContextService {
     }
 
     /** DB 历史：倒序取出后反转成正序；失败只记日志，不影响本轮 */
-    private void loadHistory(String userId, List<RoundVO> result) {
+    private void loadHistory(String userId, String sessionId, List<RoundVO> result) {
         List<ChatHistoryDO> history;
         try {
-            history = chatHistoryRepository.findRecentVisible(userId, MAX_HISTORY_ROUNDS);
+            history = chatHistoryRepository.findRecentVisible(userId, sessionId, MAX_HISTORY_ROUNDS);
         } catch (Exception e) {
-            log.error("[RoundContext] 读取历史失败，本轮按无历史继续 | sessionId={}", userId, e);
+            log.error("[RoundContext] 读取历史失败，本轮按无历史继续 | userId={} | sessionId={}", userId, sessionId, e);
             return;
         }
         if (history == null || history.isEmpty()) {
@@ -146,6 +146,6 @@ public class RoundContextService {
     }
 
     /**
-     * 历史轮不再塞 subAgentResults —— 那是执行明细，在 llm_call_log 里按 chat_history_id 查。
+     * 历史轮不再塞 subAgentResults —— 那是执行明细，在 llm_call_log 里按 chat_id 查。
      */
 }

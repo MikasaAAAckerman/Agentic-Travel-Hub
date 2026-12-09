@@ -5,11 +5,13 @@ import com.travel.aiagent.common.metrics.AgentMetrics;
 import com.travel.aiagent.common.tracing.AgentTracing;
 import com.travel.aiagent.common.utils.AgentMDC;
 import io.micrometer.tracing.Span;
+import io.micrometer.tracing.Tracer;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
+import org.slf4j.MDC;
 import org.springframework.stereotype.Component;
 
 /**
@@ -72,7 +74,7 @@ public class AgentMDCAspect {
         log.info("[{}] 开始执行 | args={}", agentName, maskArgs(pjp.getArgs()));
 
         long startTime = System.currentTimeMillis();
-        try {
+        try (Tracer.SpanInScope ignored = agentTracing.openScope(span)) {
             Object result = pjp.proceed();
 
             long elapsed = System.currentTimeMillis() - startTime;
@@ -116,12 +118,13 @@ public class AgentMDCAspect {
     @Around("execution(* com.travel.aiagent.common.core.planner.PlannerService.*(..))")
     public Object aroundPlanner(ProceedingJoinPoint pjp) throws Throwable {
         String methodName = pjp.getSignature().getName();
+        String ownerAgent = resolvePlannerOwner(methodName, pjp.getArgs());
 
-        // ── Layer 3：Jaeger ── 创建 Planner Span
-        Span span = agentTracing.createPlannerSpan(methodName);
+        // ── Layer 3：Jaeger ── 创建 Planner Span（带上归属 Agent 名并绑定线程作用域）
+        Span span = agentTracing.createPlannerSpan(methodName, ownerAgent);
 
         long startTime = System.currentTimeMillis();
-        try {
+        try (Tracer.SpanInScope ignored = agentTracing.openScope(span)) {
             Object result = pjp.proceed();
             long elapsed = System.currentTimeMillis() - startTime;
 
@@ -157,15 +160,16 @@ public class AgentMDCAspect {
     @Around("execution(* com.travel.aiagent.common.core.worker.WorkerService.*(..))")
     public Object aroundWorker(ProceedingJoinPoint pjp) throws Throwable {
         String methodName = pjp.getSignature().getName();
+        String ownerAgent = MDC.get("subAgentName");
 
         // ── Layer 1：ELK ── 标记事件类型为工具调用
         AgentMDC.setEventType(AgentEventType.TOOL_CALL.getType());
 
-        // ── Layer 3：Jaeger ── 创建 Worker Span
-        Span span = agentTracing.createWorkerSpan(methodName);
+        // ── Layer 3：Jaeger ── 创建 Worker Span（绑定作用域让 pg_vector 等自动埋点挂到其子节点下）
+        Span span = agentTracing.createWorkerSpan(methodName, ownerAgent);
 
         long startTime = System.currentTimeMillis();
-        try {
+        try (Tracer.SpanInScope ignored = agentTracing.openScope(span)) {
             Object result = pjp.proceed();
             long elapsed = System.currentTimeMillis() - startTime;
 
@@ -205,6 +209,20 @@ public class AgentMDCAspect {
     public Object aroundController(ProceedingJoinPoint pjp) throws Throwable {
         AgentMDC.setTraceIdIfAbsent();
         return pjp.proceed();
+    }
+
+    private String resolvePlannerOwner(String methodName, Object[] args) {
+        if ("doOrchestratorAgentPlan".equals(methodName)) {
+            return "OrchestratorGraphAgent";
+        }
+        if ("doSubAgentPlanReAct".equals(methodName) && args != null && args.length > 1 && args[1] instanceof String s && !s.isBlank()) {
+            return s;
+        }
+        if ("doSubAgentPlan".equals(methodName) && args != null && args.length > 2 && args[2] instanceof String s && !s.isBlank()) {
+            return s;
+        }
+        String mdcAgent = MDC.get("subAgentName");
+        return (mdcAgent != null && !mdcAgent.isBlank()) ? mdcAgent : null;
     }
 
     /**

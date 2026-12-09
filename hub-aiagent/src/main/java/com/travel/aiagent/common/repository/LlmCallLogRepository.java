@@ -33,8 +33,9 @@ public class LlmCallLogRepository {
     private final RowMapper<LlmCallLog> rowMapper = (ResultSet rs, int rowNum) -> LlmCallLog.builder()
             .id(rs.getLong("id"))
             .traceId(rs.getString("trace_id"))
+            .userId(rs.getString("user_id"))
             .sessionId(rs.getString("session_id"))
-            .chatHistoryId(nullableLong(rs, "chat_history_id"))
+            .chatId(nullableLong(rs, "chat_id"))
             .callType(rs.getString("call_type"))
             .agentName(rs.getString("agent_name"))
             .modelName(rs.getString("model_name"))
@@ -61,20 +62,21 @@ public class LlmCallLogRepository {
     public void insert(LlmCallLog callLog) {
         String sql = """
                 INSERT INTO llm_call_log (
-                    trace_id, session_id, chat_history_id, call_type, agent_name, model_name, version,
+                    trace_id, user_id, session_id, chat_id, call_type, agent_name, model_name, version,
                     system_prompt, user_input, history_context,
                     llm_output, parsed_output,
                     tool_calls, tool_results,
                     prompt_tokens, completion_tokens, total_tokens,
                     duration_ms, success, error_message, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """;
 
         try {
             jdbcTemplate.update(sql,
                     callLog.getTraceId(),
+                    callLog.getUserId(),
                     callLog.getSessionId(),
-                    callLog.getChatHistoryId(),
+                    callLog.getChatId(),
                     callLog.getCallType(),
                     callLog.getAgentName(),
                     callLog.getModelName(),
@@ -101,11 +103,11 @@ public class LlmCallLogRepository {
     }
 
     /**
-     * 按聊天记录ID查询（某一轮的全部 LLM 调用，用于页面重放）
+     * 按聊天轮次ID查询（某一轮的全部 LLM 调用，用于页面重放）
      */
-    public List<LlmCallLog> findByChatHistoryId(Long chatHistoryId) {
-        String sql = "SELECT * FROM llm_call_log WHERE chat_history_id = ? ORDER BY id ASC";
-        return jdbcTemplate.query(sql, rowMapper, chatHistoryId);
+    public List<LlmCallLog> findByChatId(Long chatId) {
+        String sql = "SELECT * FROM llm_call_log WHERE chat_id = ? ORDER BY id ASC";
+        return jdbcTemplate.query(sql, rowMapper, chatId);
     }
 
     /**
@@ -178,16 +180,16 @@ public class LlmCallLogRepository {
     /**
      * 某一轮聊天记录下所有调用的 token 合计（收轮时写进 user_chat_history）。
      */
-    public TokenTotals sumTokensByChatHistoryId(Long chatHistoryId) {
-        if (chatHistoryId == null) {
+    public TokenTotals sumTokensByChatId(Long chatId) {
+        if (chatId == null) {
             return new TokenTotals(0, 0);
         }
         String sql = """
                 SELECT COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0)
-                FROM llm_call_log WHERE chat_history_id = ?
+                FROM llm_call_log WHERE chat_id = ?
                 """;
         TokenTotals totals = jdbcTemplate.queryForObject(sql,
-                (rs, rowNum) -> new TokenTotals(rs.getInt(1), rs.getInt(2)), chatHistoryId);
+                (rs, rowNum) -> new TokenTotals(rs.getInt(1), rs.getInt(2)), chatId);
         return totals != null ? totals : new TokenTotals(0, 0);
     }
 

@@ -24,15 +24,23 @@ public interface ITravelGraphAgent {
      */
     public String description();
 
+    /** 是否参与全局 SSoT 约束下发与回执对账（工具账本类专家可关闭以轻态隔离） */
+    default boolean requiresConstraintGovernance() {
+        return true;
+    }
+
     /**
      * 执行方法。
      *
      * @param task        上游下发的子任务
      * @param constraints 全局约束只读快照（全量；唯一写者是 Orchestrator，本方法不得修改）
+     * @param userId      登录用户ID（user_account.id）
+     * @param sessionId   对话窗口ID（窗口间隔离）
+     * @param chatId      当前对话轮次ID（user_chat_history.id）
      * @param traceId     请求级链路追踪ID（透传，关联 llm_call_log 追踪）
      * @return 双通道产出：conclusion 给人看，receipt 给程序对账
      */
-    public SubAgentOutput execute(String task, ConstraintSet constraints,
-                                  String userId, String chatId, String traceId, Consumer<String> progress);
+    SubAgentOutput execute(String task, ConstraintSet constraints,
+                           String userId, String sessionId, Long chatId, String traceId, Consumer<String> progress);
 
 }

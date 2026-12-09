@@ -69,8 +69,9 @@ public class LlmCallLogService {
 
         LlmCallLog callLog = LlmCallLog.builder()
                 .traceId(traceId != null ? traceId : "unknown")
+                .userId(AgentMDC.getUserId())
                 .sessionId(AgentMDC.getSessionId())
-                .chatHistoryId(parseLongOrNull(AgentMDC.getChatHistoryId()))
+                .chatId(parseLongOrNull(AgentMDC.getChatId()))
                 .callType(callType)
                 .agentName(agentName)
                 .modelName(modelName)
@@ -106,12 +107,26 @@ public class LlmCallLogService {
     }
 
     /**
-     * 记录 Planner 调用
+     * 记录 Planner 调用（兼容旧签名：token 传 0，由 recordCall 兜底估算）
      */
     public Long recordPlannerCall(String agentName, String version,
                                   String systemPrompt, String userInput, String historyContext,
                                   String llmOutput, Object parsedOutput,
                                   Long durationMs, boolean success, String errorMessage) {
+        return recordPlannerCall(
+                agentName, version, systemPrompt, userInput, historyContext,
+                llmOutput, parsedOutput, durationMs, success, errorMessage, 0, 0
+        );
+    }
+
+    /**
+     * 记录 Planner 调用（支持传入真实 usage token）
+     */
+    public Long recordPlannerCall(String agentName, String version,
+                                  String systemPrompt, String userInput, String historyContext,
+                                  String llmOutput, Object parsedOutput,
+                                  Long durationMs, boolean success, String errorMessage,
+                                  int promptTokens, int completionTokens) {
         return recordCall(
                 LlmCallLog.CallType.PLANNER,
                 agentName,
@@ -127,7 +142,7 @@ public class LlmCallLogService {
                 durationMs,
                 success,
                 errorMessage,
-                0, 0   // 走 .entity() 拿不到 usage -> 由 recordCall 估算
+                promptTokens, completionTokens
         );
     }
 
@@ -249,7 +264,7 @@ public class LlmCallLogService {
         try {
             return Long.parseLong(value.trim());
         } catch (NumberFormatException e) {
-            log.warn("[LlmCallLog] chatHistoryId 格式非法，已忽略 | value={}", value);
+            log.warn("[LlmCallLog] chatId 格式非法，已忽略 | value={}", value);
             return null;
         }
     }

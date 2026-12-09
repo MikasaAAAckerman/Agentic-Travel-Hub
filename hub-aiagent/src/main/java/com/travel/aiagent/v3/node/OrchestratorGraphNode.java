@@ -71,7 +71,7 @@ public class OrchestratorGraphNode {
         NodeAction action = state -> {
             String userInput = state.value(GraphStateKey.USER_INPUT.getKey(), "");
             String userId = state.value(GraphStateKey.USER_ID.getKey(), "");
-            String chatId = state.value(GraphStateKey.CHAT_ID.getKey(), "");
+            String sessionId = state.value(GraphStateKey.SESSION_ID.getKey(), "");
             Integer loopTimes = state.value(GraphStateKey.LOOP_TIMES.getKey(), 0);
             String traceId = state.value(GraphStateKey.TRACE_ID.getKey(), "");
 
@@ -101,7 +101,7 @@ public class OrchestratorGraphNode {
             String systemPrompt = SystemPrompt.buildOrchestratorSystemPrompt(subAgentDescriptionBuilder.toString());
 
             // 第一套对话级记忆：摘要（越早的历史）+ 历史原文 + 本轮执行结果，三者各归其位
-            RoundContextService.PlannerMemory memory = roundContextService.loadPlannerMemory(userId, chatId);
+            RoundContextService.PlannerMemory memory = roundContextService.loadPlannerMemory(userId, sessionId);
             PlannerContextVO plannerContext = PlannerContextVO.builder()
                     // ① 跨会话稳定偏好：暂无生产者，先留空（null 不序列化）
                     .historySummary(memory.historySummary())          // ② 早期历史压缩摘要
@@ -112,10 +112,10 @@ public class OrchestratorGraphNode {
             PlanDetailVO planDetailVO = plannerService.doOrchestratorAgentPlan(plannerContext, systemPrompt);
 
             // 一步抽取：约束随这次 Planner 调用一起返回，这里只做归一化 + 版本化（不再调模型）。
-            // state 里已有就复用 —— "只抽一次"是代码保证，不靠模型自觉。
-            ConstraintSet constraints = state.value(GraphStateKey.GLOBAL_CONSTRAINTS.getKey(), (ConstraintSet) null);
+            // state 里以 JSON 字符串保存，防止 JacksonStateSerializer 检查点克隆时 List<GlobalConstraint> 退化成 LinkedHashMap。
+            ConstraintSet constraints = ConstraintSet.fromState(state, GraphStateKey.GLOBAL_CONSTRAINTS.getKey());
             if (constraints == null) {
-                constraints = constraintStore.merge(userId, chatId, userInput, planDetailVO.getConstraints());
+                constraints = constraintStore.merge(userId, sessionId, userInput, planDetailVO.getConstraints());
                 if (log.isDebugEnabled()) {
                     log.debug("[SSoT] 本轮约束（归一化后）:\n{}", constraintStore.describe(constraints));
                 }
@@ -128,7 +128,7 @@ public class OrchestratorGraphNode {
             resultMap.put(GraphStateKey.ORCHESTRATOR_AGENT_PLAN_DETAIL.getKey(), planDetailVO.getPlanDetail());
             resultMap.put(GraphStateKey.ORCHESTRATOR_AGENT_CONCLUSION.getKey(), planDetailVO.getConclusion());
             resultMap.put(GraphStateKey.LOOP_TIMES.getKey(), loopTimes + 1);
-            resultMap.put(GraphStateKey.GLOBAL_CONSTRAINTS.getKey(), constraints);
+            resultMap.put(GraphStateKey.GLOBAL_CONSTRAINTS.getKey(), constraints.toJson());
 
             if ("SUB_AGENT_CALL".equals(planDetailVO.getAction())) {
                 AgentMDC.setEventType(AgentEventType.TASK_DISPATCH.getType());
@@ -150,7 +150,8 @@ public class OrchestratorGraphNode {
         NodeAction action = state -> {
             String planDetail = state.value(GraphStateKey.ORCHESTRATOR_AGENT_PLAN_DETAIL.getKey(), "");
             String userId = state.value(GraphStateKey.USER_ID.getKey(), "");
-            String chatId = state.value(GraphStateKey.CHAT_ID.getKey(), "");
+            String sessionId = state.value(GraphStateKey.SESSION_ID.getKey(), "");
+            Long chatId = state.value(GraphStateKey.CHAT_ID.getKey(), 0L);
             String subAgentName = state.value(GraphStateKey.SUB_AGENT_NAME.getKey(), "");
             String traceId = state.value(GraphStateKey.TRACE_ID.getKey(), "");
 
@@ -166,17 +167,18 @@ public class OrchestratorGraphNode {
             log.info("[V3] {} 开始执行 | plan={}", baseTravelGraphAgent.name(), planDetail);
 
             // 下行：全量约束，不按领域筛选。
-            // 理由：哪个 Agent 关心哪条约束是消费者拓扑的表现，不该由生产者回答；
-            // 现在量小，全量下发的代价只是几百 token，换来的是零丢失。
-            ConstraintSet constraints = state.value(GraphStateKey.GLOBAL_CONSTRAINTS.getKey(), ConstraintSet.empty());
+            ConstraintSet constraints = ConstraintSet.fromState(state, GraphStateKey.GLOBAL_CONSTRAINTS.getKey());
+            if (constraints == null) {
+                constraints = ConstraintSet.empty();
+            }
 
             long auditStart = System.currentTimeMillis();
-            SubAgentOutput output = baseTravelGraphAgent.execute(planDetail, constraints, userId, chatId, traceId, null);
+            SubAgentOutput output = baseTravelGraphAgent.execute(
+                    planDetail, constraints, userId, sessionId, chatId, traceId, null);
             String result = output.conclusion();
 
-            // 上行对账（后置）：缺整份回执 / 篡改 / 过期 / 兜底完整性。纯函数、零 LLM。
-            // "表态是否完整"已在 planner 那一轮由 PlanConstraintChecker 拦过，这里只兜底。
-            if (!constraints.isEmpty()) {
+            // 上行对账（后置）：仅对参与全局约束治理的专家执行（工具账本类专家走轻态隔离）。
+            if (baseTravelGraphAgent.requiresConstraintGovernance() && !constraints.isEmpty()) {
                 AuditResult audit = constraintAuditor.audit(constraints, output.receipt());
                 agentMetrics.recordConstraintAudit(audit, System.currentTimeMillis() - auditStart);
                 output.receipt().verdicts().forEach(v ->
@@ -191,9 +193,9 @@ public class OrchestratorGraphNode {
             }
 
             // 写入 orchestrator 记忆（RoundMemory 当前轮）：下轮 planner 能看到本轮 subAgent 的执行结果
-            roundMemory.recordSubAgentResult(userId, chatId, subAgentName, result);
+            roundMemory.recordSubAgentResult(userId, sessionId, subAgentName, result);
             // 旧轨 String 记忆保留（overMaxLoopTimes 收尾仍依赖；清理时机由主人定）
-            shortTermMemory.addAgentTalking(userId, chatId, subAgentName + " 执行完成，结论：" + result);
+            shortTermMemory.addAgentTalking(userId, sessionId, subAgentName + " 执行完成，结论：" + result);
 
             AgentMDC.setEventType(AgentEventType.AGENT_FINISH.getType());
             AgentMDC.setWorkerConclusion(result);
@@ -234,10 +236,10 @@ public class OrchestratorGraphNode {
         NodeAction action = state -> {
 
             String userId = state.value(GraphStateKey.USER_ID.getKey(), "");
-            String chatId = state.value(GraphStateKey.CHAT_ID.getKey(), "");
+            String sessionId = state.value(GraphStateKey.SESSION_ID.getKey(), "");
             log.warn("[V3] Orchestrator 触及最大调度轮次，进入 overMaxLoopTimes 收尾");
 
-            String memory = shortTermMemory.getMemoryByUserIdAndChatId(userId, chatId);
+            String memory = shortTermMemory.getMemoryByUserIdAndSessionId(userId, sessionId);
             String conclusion;
             if (memory.isBlank() || "暂无对话记忆，这是你们的初次对话".equals(memory)) {
                 conclusion = "抱歉喵，任务规划超过最大轮次，未能完成全部规划，请简化需求后重试~";

@@ -21,6 +21,8 @@ public class ChatHistoryCompactDO {
 
     private Long id;
 
+    private String userId;
+
     private String sessionId;
 
     /** 摘要正文 */

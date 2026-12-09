@@ -63,6 +63,12 @@
             <groupId>org.apache.pdfbox</groupId>
             <artifactId>pdfbox</artifactId>
         </dependency>
+        <!-- 清单查询的 AST 校验。锁 4.9，和实验分支同一套 API。 -->
+        <dependency>
+            <groupId>com.github.jsqlparser</groupId>
+            <artifactId>jsqlparser</artifactId>
+            <version>4.9</version>
+        </dependency>
 
         <!-- ================================== Spring boot相关 ================================== -->
         <!-- Spring断路器 -->

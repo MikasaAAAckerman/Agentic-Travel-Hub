@@ -103,17 +103,14 @@ public class SubAgentGraphNode {
             log.info("[V3-Sub] {} planner 节点 | 第{}轮", subAgentName, loopTimes);
 
             // 读取子 Agent 的 ReAct 记忆（orchestratorPlan 固定 + turns 累积）
-            SubAgentReActContextVO reactContext = state.value(GraphStateKey.SUB_AGENT_REACT_MEMORY.getKey(), (SubAgentReActContextVO) null);
-            if (reactContext == null) {
-                // 防御：正常情况下 BaseTravelGraphAgent 已初始化，这里兜底
-                reactContext = SubAgentReActContextVO.builder()
-                        .orchestratorPlan(orchestratorPlan)
-                        .turns(new ArrayList<>())
-                        .build();
-            }
+            SubAgentReActContextVO reactContext = SubAgentReActContextVO.fromState(
+                    state, GraphStateKey.SUB_AGENT_REACT_MEMORY.getKey(), orchestratorPlan);
 
             // 下行：全量约束（只读，不筛选）+ 本领域静态执行规则
-            ConstraintSet constraints = state.value(GraphStateKey.GLOBAL_CONSTRAINTS.getKey(), ConstraintSet.empty());
+            ConstraintSet constraints = ConstraintSet.fromState(state, GraphStateKey.GLOBAL_CONSTRAINTS.getKey());
+            if (constraints == null) {
+                constraints = ConstraintSet.empty();
+            }
             String domainInstruction = state.value(GraphStateKey.DOMAIN_INSTRUCTION.getKey(), "");
             String constraintBlock = buildConstraintBlock(constraints, domainInstruction);
 
@@ -125,8 +122,12 @@ public class SubAgentGraphNode {
 
             // 传给 LLM 的是结构化记忆：orchestrator 任务 + 前几轮自我 plan/结论，一轮内不丢记忆
             // 只有真的下发了全局约束，才要求回执 —— 否则模型会对着不存在的约束编造裁决
-            PlanDetailVO plan = plannerService.doSubAgentPlanReAct(
-                    reactContext, subAgentName, constraintBlock, !constraints.isEmpty());
+            String customPlannerPrompt = state.value(GraphStateKey.CUSTOM_PLANNER_PROMPT.getKey(), "");
+            PlanDetailVO plan = StringUtils.isNotBlank(customPlannerPrompt)
+                    ? plannerService.doSubAgentPlanReAct(
+                            reactContext, subAgentName, customPlannerPrompt, constraintBlock, !constraints.isEmpty())
+                    : plannerService.doSubAgentPlanReAct(
+                            reactContext, subAgentName, constraintBlock, !constraints.isEmpty());
 
             // ══════════ 前置校验：worker 之前、记忆之前 ══════════
             // 一旦回执是编造的，就不该再调工具（有副作用），也不该让它进 ReAct 记忆
@@ -197,7 +198,24 @@ public class SubAgentGraphNode {
             PlanDetailVO planVO = new PlanDetailVO();
             planVO.setPlanDetail(planDetail);
             planVO.setAction(PlanActionEnum.TOOL_CALL.getType());
-            WorkDetailVO workerDetail = workerService.doWorkWithRagParallel(planVO);
+            // 身份与当前轮次均来自图 state，显式传入 WorkerService -> ToolContext，不在线程池里读 UserContext ThreadLocal。
+            String userId = state.value(GraphStateKey.USER_ID.getKey(), "");
+            String sessionId = state.value(GraphStateKey.SESSION_ID.getKey(), "");
+            Long chatId = state.value(GraphStateKey.CHAT_ID.getKey(), 0L);
+            String customWorkerPrompt = state.value(GraphStateKey.CUSTOM_WORKER_PROMPT.getKey(), "");
+            String fixedToolGroup = state.value(GraphStateKey.FIXED_TOOL_GROUP.getKey(), "");
+
+            Map<String, Object> toolContextValues = new HashMap<>();
+            toolContextValues.put("userId", userId);
+            toolContextValues.put("sessionId", sessionId);
+            toolContextValues.put("traceId", traceId);
+            if (chatId != null && chatId > 0L) {
+                toolContextValues.put("chatId", chatId);
+            }
+
+            WorkDetailVO workerDetail = (StringUtils.isBlank(customWorkerPrompt) && StringUtils.isBlank(fixedToolGroup))
+                    ? workerService.doWorkWithRagParallel(planVO, toolContextValues)
+                    : workerService.executeWork(planVO, customWorkerPrompt, fixedToolGroup, toolContextValues);
 
             Map<String, Object> resultMap = new HashMap<>();
 
@@ -205,20 +223,19 @@ public class SubAgentGraphNode {
             String conclusion = workerDetail.getConclusion();
             resultMap.put(GraphStateKey.WORKER_CONCLUSION.getKey(), workerMemory + conclusion);
 
-            // 结构化 ReAct 记忆：append 一条 TurnVO（供 planner 下轮读取，一轮内不丢记忆）
-            SubAgentReActContextVO reactContext = state.value(GraphStateKey.SUB_AGENT_REACT_MEMORY.getKey(), (SubAgentReActContextVO) null);
-            if (reactContext != null) {
-                List<TurnVO> turns = reactContext.getTurns();
-                TurnVO turn = TurnVO.builder()
-                        .traceId(traceId)
-                        .agent(subAgentName)
-                        .round(turns.size() + 1)
-                        .plan(planDetail)
-                        .conclusion(conclusion)
-                        .build();
-                turns.add(turn);
-                resultMap.put(GraphStateKey.SUB_AGENT_REACT_MEMORY.getKey(), reactContext);
-            }
+            // 结构化 ReAct 记忆：append 一条 TurnVO，序列化为 JSON 字符串防多轮检查点克隆丢 TurnVO 类型
+            SubAgentReActContextVO reactContext = SubAgentReActContextVO.fromState(
+                    state, GraphStateKey.SUB_AGENT_REACT_MEMORY.getKey(), "");
+            List<TurnVO> turns = reactContext.getTurns();
+            TurnVO turn = TurnVO.builder()
+                    .traceId(traceId)
+                    .agent(subAgentName)
+                    .round(turns.size() + 1)
+                    .plan(planDetail)
+                    .conclusion(conclusion)
+                    .build();
+            turns.add(turn);
+            resultMap.put(GraphStateKey.SUB_AGENT_REACT_MEMORY.getKey(), reactContext.toJson());
 
             AgentMDC.setEventType(AgentEventType.WORKER_OUTPUT.getType());
             AgentMDC.setWorkerConclusion(conclusion);
@@ -240,7 +257,10 @@ public class SubAgentGraphNode {
     public AsyncNodeAction finishNode() {
         NodeAction action = state -> {
             String subAgentName = state.value(GraphStateKey.SUB_AGENT_NAME.getKey(), "");
-            ConstraintSet constraints = state.value(GraphStateKey.GLOBAL_CONSTRAINTS.getKey(), ConstraintSet.empty());
+            ConstraintSet constraints = ConstraintSet.fromState(state, GraphStateKey.GLOBAL_CONSTRAINTS.getKey());
+            if (constraints == null) {
+                constraints = ConstraintSet.empty();
+            }
             ConstraintVerdictBuffer buffer = state.value(
                     GraphStateKey.CONSTRAINT_VERDICTS.getKey(), (ConstraintVerdictBuffer) null);
             List<Verdict> verdicts = buffer == null ? List.of() : buffer.snapshot();
@@ -272,8 +292,9 @@ public class SubAgentGraphNode {
                         "任务超过最大执行轮次，未能获取有效结果，建议简化需求后重试");
             } else {
                 // D：overMaxLoop 收尾质量 —— 用结构化 turns 汇总（每轮 plan + conclusion），而非粗糙拼接 WORKER_CONCLUSION
-                SubAgentReActContextVO reactContext = state.value(GraphStateKey.SUB_AGENT_REACT_MEMORY.getKey(), (SubAgentReActContextVO) null);
-                if (reactContext != null && !reactContext.getTurns().isEmpty()) {
+                SubAgentReActContextVO reactContext = SubAgentReActContextVO.fromState(
+                        state, GraphStateKey.SUB_AGENT_REACT_MEMORY.getKey(), "");
+                if (!reactContext.getTurns().isEmpty()) {
                     StringBuilder sb = new StringBuilder();
                     sb.append("【子任务执行达到轮次上限，各轮执行汇总如下】\n");
                     for (TurnVO turn : reactContext.getTurns()) {

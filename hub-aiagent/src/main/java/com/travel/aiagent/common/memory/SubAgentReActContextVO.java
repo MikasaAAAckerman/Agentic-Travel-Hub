@@ -1,31 +1,23 @@
 package com.travel.aiagent.common.memory;
 
+import com.alibaba.cloud.ai.graph.OverAllState;
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONArray;
+import com.alibaba.fastjson2.JSONObject;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 子 Agent 一次执行的 ReAct 记忆（v3 专用，存在子 Agent 图的 GraphState 中）。
  *
- * <p>orchestratorPlan 固定不变（orchestrator 下发的一次任务），
- * turns 每轮 append 一条 {@link TurnVO}（子 Agent 内部的多轮自我 ReAct）。
- *
- * <p>序列化给 LLM 的形态：
- * <pre>
- * {
- *   "orchestratorPlan": "帮用户规划一下9月17号到9月23号广州的旅游路线",
- *   "turns": [
- *     { "traceId": "tr-xxx", "agent": "RouteGraphAgent", "round": 1,
- *       "plan": "制定一下9月17号的路程", "conclusion": "9月17日：白云山→越秀公园…" }
- *   ]
- * }
- * </pre>
- *
- * <p>生命周期：一次 {@code BaseTravelGraphAgent.execute()} 内（子图 invoke 一次）。
- * 子图跑完即结束，不跨 orchestrator 派发保留（跨派发记忆属第一套 RoundMemory / 复盘走 llm_call_log）。
+ * <p>跨 GraphState 存储时走 {@link #toJson()} / {@link #parse(String)}，
+ * 避免图框架 {@code GenericListDeserializer} 在多次检查点克隆后把 {@code List<TurnVO>} 还原成 {@code LinkedHashMap}。
  */
 @Data
 @Builder
@@ -38,4 +30,66 @@ public class SubAgentReActContextVO {
 
     /** 子 Agent 内部多轮自我 ReAct（每轮 append，累积） */
     private List<TurnVO> turns;
+
+    public String toJson() {
+        return JSON.toJSONString(this);
+    }
+
+    public static SubAgentReActContextVO parse(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            JSONObject root = JSON.parseObject(json);
+            if (root == null) {
+                return null;
+            }
+            List<TurnVO> turnList = new ArrayList<>();
+            JSONArray array = root.getJSONArray("turns");
+            if (array != null) {
+                for (int i = 0; i < array.size(); i++) {
+                    JSONObject item = array.getJSONObject(i);
+                    if (item != null) {
+                        turnList.add(item.toJavaObject(TurnVO.class));
+                    }
+                }
+            }
+            return SubAgentReActContextVO.builder()
+                    .orchestratorPlan(root.getString("orchestratorPlan"))
+                    .turns(turnList)
+                    .build();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    public static SubAgentReActContextVO fromState(OverAllState state, String key, String fallbackPlan) {
+        if (state != null) {
+            Optional<Object> raw = state.value(key);
+            if (raw.isPresent() && raw.get() != null) {
+                Object value = raw.get();
+                if (value instanceof SubAgentReActContextVO vo) {
+                    if (vo.getTurns() == null) {
+                        vo.setTurns(new ArrayList<>());
+                    }
+                    return vo;
+                }
+                if (value instanceof String json) {
+                    SubAgentReActContextVO parsed = parse(json);
+                    if (parsed != null) {
+                        return parsed;
+                    }
+                } else {
+                    SubAgentReActContextVO parsed = parse(JSON.toJSONString(value));
+                    if (parsed != null) {
+                        return parsed;
+                    }
+                }
+            }
+        }
+        return SubAgentReActContextVO.builder()
+                .orchestratorPlan(fallbackPlan)
+                .turns(new ArrayList<>())
+                .build();
+    }
 }

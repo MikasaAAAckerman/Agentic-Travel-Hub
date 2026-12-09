@@ -31,16 +31,16 @@ public class ShortTermMemory {
     /** 当对话消息数超过此阈值时触发压缩 */
     private static final int COMPRESS_THRESHOLD = 20;
 
-    public String getMemoryByUserIdAndChatId(String userId, String chatId) {
+    public String getMemoryByUserIdAndSessionId(String userId, String sessionId) {
         log.info(" 开始获取用户对话记忆");
-        String conversationId = this.getConversationId(userId, chatId);
+        String conversationId = this.getConversationId(userId, sessionId);
         List<Message> messageList = chatMemory.get(conversationId);
         if (CollectionUtils.isEmpty(messageList)) {
             return "暂无对话记忆，这是你们的初次对话";
         }
 
         // 先压缩再返回，确保 Planner 拿到的上下文是紧凑的
-        this.coverMemoryIfNeeded(conversationId, messageList, userId, chatId);
+        this.coverMemoryIfNeeded(conversationId, messageList, userId, sessionId);
         messageList = chatMemory.get(conversationId);
 
         StringBuilder result = new StringBuilder();
@@ -51,31 +51,31 @@ public class ShortTermMemory {
                 result.append(" Agent说：'").append(message.getText()).append("。'  ");
             }
         }
-        log.info(" userId -> {} , chatId ->{} 获取用户对话记忆结果 ->  {} ", userId, chatId, result.toString());
+        log.info(" userId -> {} , sessionId -> {} 获取用户对话记忆结果 ->  {} ", userId, sessionId, result.toString());
         return result.toString();
     }
 
-    public Boolean addUserTalking(String userId, String chatId, String message) {
-        String conversationId = this.getConversationId(userId, chatId);
+    public Boolean addUserTalking(String userId, String sessionId, String message) {
+        String conversationId = this.getConversationId(userId, sessionId);
         return this.safeAdd(conversationId, new UserMessage(message));
     }
 
-    public Boolean addAgentTalking(String userId, String chatId, String message) {
-        String conversationId = this.getConversationId(userId, chatId);
+    public Boolean addAgentTalking(String userId, String sessionId, String message) {
+        String conversationId = this.getConversationId(userId, sessionId);
         return this.safeAdd(conversationId, new AssistantMessage(message));
     }
 
     /**
      * 语义压缩：当消息数超过阈值时，用 LLM 把旧对话压缩成摘要，覆盖回 ChatMemory。
      */
-    public Boolean coverMemoryByUserIdAndChatId(String userId, String chatId) {
-        String conversationId = this.getConversationId(userId, chatId);
+    public Boolean coverMemoryByUserIdAndSessionId(String userId, String sessionId) {
+        String conversationId = this.getConversationId(userId, sessionId);
         List<Message> messageList = chatMemory.get(conversationId);
-        return this.coverMemoryIfNeeded(conversationId, messageList, userId, chatId);
+        return this.coverMemoryIfNeeded(conversationId, messageList, userId, sessionId);
     }
 
-    private String getConversationId(String userId, String chatId) {
-        return userId + "-" + chatId;
+    private String getConversationId(String userId, String sessionId) {
+        return userId + "-" + sessionId;
     }
 
     private Boolean safeAdd(String conversationId, Message message) {
@@ -89,7 +89,7 @@ public class ShortTermMemory {
     }
 
     private boolean coverMemoryIfNeeded(String conversationId, List<Message> messages,
-                                        String userId, String chatId) {
+                                        String userId, String sessionId) {
         if (messages.size() < COMPRESS_THRESHOLD) {
             return false;
         }

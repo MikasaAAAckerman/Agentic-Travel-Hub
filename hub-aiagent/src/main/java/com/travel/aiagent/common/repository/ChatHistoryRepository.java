@@ -47,19 +47,19 @@ public class ChatHistoryRepository {
      * <p>幂等：同一 {@code trace_id} 重复调用不会插第二行，仍然返回既有 id。
      * （`DO UPDATE` 而不是 `DO NOTHING`，是为了让 `RETURNING` 在冲突时也能返回行。）
      *
-     * @return 聊天记录 id；写库失败返回 null（**不阻塞主流程**，记忆丢了比请求失败好）
+     * @return 本轮对话 id（即 chat_id）；写库失败返回 null（**不阻塞主流程**，记忆丢了比请求失败好）
      */
-    public Long openRound(String sessionId, String traceId, String userInput) {
+    public Long openRound(String userId, String sessionId, String traceId, String userInput) {
         String sql = """
-                INSERT INTO user_chat_history (session_id, trace_id, user_input)
-                VALUES (?, ?, ?)
-                ON CONFLICT (trace_id) DO UPDATE SET session_id = EXCLUDED.session_id
+                INSERT INTO user_chat_history (user_id, session_id, trace_id, user_input)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (trace_id) DO UPDATE SET user_id = EXCLUDED.user_id, session_id = EXCLUDED.session_id
                 RETURNING id
                 """;
         try {
-            return jdbcTemplate.queryForObject(sql, Long.class, sessionId, traceId, userInput);
+            return jdbcTemplate.queryForObject(sql, Long.class, userId, sessionId, traceId, userInput);
         } catch (DataAccessException e) {
-            log.error("[ChatHistory] 开轮写入失败 | sessionId={} | traceId={}", sessionId, traceId, e);
+            log.error("[ChatHistory] 开轮写入失败 | userId={} | sessionId={} | traceId={}", userId, sessionId, traceId, e);
             return null;
         }
     }
@@ -71,9 +71,9 @@ public class ChatHistoryRepository {
      *
      * @return true = 本次写入成功；false = 已经写过（或不存在）
      */
-    public boolean closeRound(Long chatHistoryId, String finalReply, String finishReason,
+    public boolean closeRound(Long chatId, String finalReply, String finishReason,
                               int inputToken, int outputToken) {
-        if (chatHistoryId == null) {
+        if (chatId == null) {
             return false;
         }
         String sql = """
@@ -82,13 +82,13 @@ public class ChatHistoryRepository {
                 WHERE id = ? AND final_reply IS NULL
                 """;
         try {
-            int rows = jdbcTemplate.update(sql, finalReply, finishReason, inputToken, outputToken, chatHistoryId);
+            int rows = jdbcTemplate.update(sql, finalReply, finishReason, inputToken, outputToken, chatId);
             if (rows == 0) {
-                log.warn("[ChatHistory] 收轮被跳过（已经写过 final_reply）| id={}", chatHistoryId);
+                log.warn("[ChatHistory] 收轮被跳过（已经写过 final_reply）| chatId={}", chatId);
             }
             return rows > 0;
         } catch (DataAccessException e) {
-            log.error("[ChatHistory] 收轮写入失败 | id={}", chatHistoryId, e);
+            log.error("[ChatHistory] 收轮写入失败 | chatId={}", chatId, e);
             return false;
         }
     }
@@ -102,58 +102,58 @@ public class ChatHistoryRepository {
      *
      * <p>{@code final_reply IS NOT NULL}：半截记录（用户说了话但系统挂了）不参与上下文。
      */
-    public List<ChatHistoryDO> findRecentVisible(String sessionId, int limit) {
+    public List<ChatHistoryDO> findRecentVisible(String userId, String sessionId, int limit) {
         String sql = """
                 SELECT * FROM user_chat_history
-                WHERE session_id = ? AND final_reply IS NOT NULL AND compacted_by IS NULL
+                WHERE user_id = ? AND session_id = ? AND final_reply IS NOT NULL AND compacted_by IS NULL
                 ORDER BY id DESC LIMIT ?
                 """;
-        return jdbcTemplate.query(sql, historyRowMapper, sessionId, limit);
+        return jdbcTemplate.query(sql, historyRowMapper, userId, sessionId, limit);
     }
 
-    /** 某会话的全部可见记录（正序） */
-    public List<ChatHistoryDO> findVisible(String sessionId) {
+    /** 某用户 + 某窗口的全部可见记录（正序） */
+    public List<ChatHistoryDO> findVisible(String userId, String sessionId) {
         String sql = """
                 SELECT * FROM user_chat_history
-                WHERE session_id = ? AND final_reply IS NOT NULL AND compacted_by IS NULL
+                WHERE user_id = ? AND session_id = ? AND final_reply IS NOT NULL AND compacted_by IS NULL
                 ORDER BY id
                 """;
-        return jdbcTemplate.query(sql, historyRowMapper, sessionId);
+        return jdbcTemplate.query(sql, historyRowMapper, userId, sessionId);
     }
 
-    /** 某会话的全部摘要（正序） */
-    public List<ChatHistoryCompactDO> findCompacts(String sessionId) {
-        String sql = "SELECT * FROM user_chat_history_compact WHERE session_id = ? ORDER BY id";
-        return jdbcTemplate.query(sql, compactRowMapper, sessionId);
+    /** 某用户 + 某窗口的全部摘要（正序） */
+    public List<ChatHistoryCompactDO> findCompacts(String userId, String sessionId) {
+        String sql = "SELECT * FROM user_chat_history_compact WHERE user_id = ? AND session_id = ? ORDER BY id";
+        return jdbcTemplate.query(sql, compactRowMapper, userId, sessionId);
     }
 
     /** 可见原文中**最早**的 N 条（压缩只吃前缀，保证摘要永远排在最前） */
-    public List<ChatHistoryDO> findVisibleOldest(String sessionId, int limit) {
+    public List<ChatHistoryDO> findVisibleOldest(String userId, String sessionId, int limit) {
         String sql = """
                 SELECT * FROM user_chat_history
-                WHERE session_id = ? AND final_reply IS NOT NULL AND compacted_by IS NULL
+                WHERE user_id = ? AND session_id = ? AND final_reply IS NOT NULL AND compacted_by IS NULL
                 ORDER BY id ASC LIMIT ?
                 """;
-        return jdbcTemplate.query(sql, historyRowMapper, sessionId, limit);
+        return jdbcTemplate.query(sql, historyRowMapper, userId, sessionId, limit);
     }
 
     /** 可见原文条数（压缩时用来判断"能压多少、要留多少"） */
-    public int countVisible(String sessionId) {
+    public int countVisible(String userId, String sessionId) {
         String sql = """
                 SELECT COUNT(*) FROM user_chat_history
-                WHERE session_id = ? AND final_reply IS NOT NULL AND compacted_by IS NULL
+                WHERE user_id = ? AND session_id = ? AND final_reply IS NOT NULL AND compacted_by IS NULL
                 """;
-        Integer count = jdbcTemplate.queryForObject(sql, Integer.class, sessionId);
+        Integer count = jdbcTemplate.queryForObject(sql, Integer.class, userId, sessionId);
         return count != null ? count : 0;
     }
 
     /** 可见记录的 token 合计 —— 压缩触发用 */
-    public int sumVisibleTokens(String sessionId) {
+    public int sumVisibleTokens(String userId, String sessionId) {
         String sql = """
                 SELECT COALESCE(SUM(input_token + output_token), 0) FROM user_chat_history
-                WHERE session_id = ? AND final_reply IS NOT NULL AND compacted_by IS NULL
+                WHERE user_id = ? AND session_id = ? AND final_reply IS NOT NULL AND compacted_by IS NULL
                 """;
-        Integer sum = jdbcTemplate.queryForObject(sql, Integer.class, sessionId);
+        Integer sum = jdbcTemplate.queryForObject(sql, Integer.class, userId, sessionId);
         return sum != null ? sum : 0;
     }
 
@@ -166,16 +166,16 @@ public class ChatHistoryRepository {
      * @return 新摘要的 id
      */
     @Transactional
-    public long saveCompaction(String sessionId, List<ChatHistoryDO> covered, String content) {
+    public long saveCompaction(String userId, String sessionId, List<ChatHistoryDO> covered, String content) {
         long beginId = covered.get(0).getId();
         long endId = covered.get(covered.size() - 1).getId() + 1;
 
         String insertSql = """
-                INSERT INTO user_chat_history_compact (session_id, content, begin_id, end_id, covered_rounds)
-                VALUES (?, ?, ?, ?, ?) RETURNING id
+                INSERT INTO user_chat_history_compact (user_id, session_id, content, begin_id, end_id, covered_rounds)
+                VALUES (?, ?, ?, ?, ?, ?) RETURNING id
                 """;
         Long compactId = jdbcTemplate.queryForObject(insertSql, Long.class,
-                sessionId, content, beginId, endId, covered.size());
+                userId, sessionId, content, beginId, endId, covered.size());
         if (compactId == null) {
             throw new IllegalStateException("插入摘要失败，未返回 id");
         }
@@ -185,11 +185,11 @@ public class ChatHistoryRepository {
         // 导致 rows != covered.size() 永远抛异常、每次压缩都回滚。
         String markSql = """
                 UPDATE user_chat_history SET compacted_by = ?, compacted_at = now()
-                WHERE session_id = ? AND id >= ? AND id < ?
+                WHERE user_id = ? AND session_id = ? AND id >= ? AND id < ?
                   AND compacted_by IS NULL
                   AND final_reply IS NOT NULL
                 """;
-        int rows = jdbcTemplate.update(markSql, compactId, sessionId, beginId, endId);
+        int rows = jdbcTemplate.update(markSql, compactId, userId, sessionId, beginId, endId);
         if (rows != covered.size()) {
             throw new IllegalStateException("遮蔽行数不符 | 期望=" + covered.size() + " | 实际=" + rows
                     + " | 说明区间已被并发压缩");
@@ -197,10 +197,10 @@ public class ChatHistoryRepository {
         return compactId;
     }
 
-    /** 清空会话（先删摘要再删原文，避免悬挂的 compacted_by） */
-    public void clearSession(String sessionId) {
-        jdbcTemplate.update("DELETE FROM user_chat_history_compact WHERE session_id = ?", sessionId);
-        jdbcTemplate.update("DELETE FROM user_chat_history WHERE session_id = ?", sessionId);
+    /** 清空某个用户下指定对话窗口的记录（先删摘要再删原文，避免悬挂的 compacted_by） */
+    public void clearSession(String userId, String sessionId) {
+        jdbcTemplate.update("DELETE FROM user_chat_history_compact WHERE user_id = ? AND session_id = ?", userId, sessionId);
+        jdbcTemplate.update("DELETE FROM user_chat_history WHERE user_id = ? AND session_id = ?", userId, sessionId);
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -209,6 +209,7 @@ public class ChatHistoryRepository {
 
     private final RowMapper<ChatHistoryDO> historyRowMapper = (ResultSet rs, int rowNum) -> ChatHistoryDO.builder()
             .id(rs.getLong("id"))
+            .userId(rs.getString("user_id"))
             .sessionId(rs.getString("session_id"))
             .traceId(rs.getString("trace_id"))
             .userInput(rs.getString("user_input"))
@@ -225,6 +226,7 @@ public class ChatHistoryRepository {
     private final RowMapper<ChatHistoryCompactDO> compactRowMapper = (ResultSet rs, int rowNum) ->
             ChatHistoryCompactDO.builder()
                     .id(rs.getLong("id"))
+                    .userId(rs.getString("user_id"))
                     .sessionId(rs.getString("session_id"))
                     .content(rs.getString("content"))
                     .beginId(rs.getLong("begin_id"))

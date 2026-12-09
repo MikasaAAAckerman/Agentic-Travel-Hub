@@ -408,6 +408,191 @@
             border-radius: 50%; margin-right: 6px; vertical-align: 1px;
         }
 
+        .account-chip {
+            border: 1px solid var(--line);
+            background: transparent;
+            color: var(--ink);
+            font-family: inherit;
+            font-size: 12px;
+            letter-spacing: 1px;
+            padding: 6px 10px;
+            cursor: pointer;
+        }
+        .account-chip:hover { border-color: var(--ink); }
+        .login-overlay {
+            position: fixed; inset: 0;
+            background: rgba(44, 36, 22, 0.35);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            z-index: 40;
+        }
+        .login-overlay.open { display: flex; }
+        .login-card {
+            width: 320px;
+            background: var(--paper);
+            border: 1px solid var(--line);
+            padding: 28px 24px 22px;
+            box-shadow: var(--shadow);
+        }
+        .login-card h2 {
+            font-family: 'Shippori Mincho', serif;
+            font-size: 22px;
+            font-weight: 600;
+            letter-spacing: 3px;
+            margin-bottom: 6px;
+        }
+        .login-hint { font-size: 12px; color: var(--ink-light); margin-bottom: 16px; line-height: 1.6; }
+        .login-card label { display: block; font-size: 11px; color: var(--ink-fade); letter-spacing: 2px; margin: 10px 0 4px; }
+        .login-card input {
+            width: 100%;
+            border: 1px solid var(--line);
+            background: var(--washi);
+            padding: 8px 10px;
+            font-family: inherit;
+            font-size: 14px;
+            color: var(--ink);
+        }
+        .login-actions { display: flex; gap: 8px; margin-top: 16px; }
+        .login-actions button, .demo-accounts button {
+            border: 1px solid var(--ink);
+            background: var(--ink);
+            color: var(--paper);
+            font-family: inherit;
+            letter-spacing: 2px;
+            padding: 8px 12px;
+            cursor: pointer;
+        }
+        .demo-accounts { display: flex; gap: 8px; margin-top: 12px; }
+        .demo-accounts button { background: transparent; color: var(--ink); flex: 1; }
+        .login-error { min-height: 18px; margin-top: 10px; font-size: 12px; color: var(--vermilion); }
+
+        /* ── 流式进度与 Markdown 正文排版 ── */
+        .stream-progress-list {
+            display: flex; flex-direction: column; gap: 6px;
+        }
+        .stream-progress-list:empty { display: none; }
+        .stream-progress-list + .markdown-body:not(:empty) { margin-top: 14px; }
+        .final-plan-banner {
+            display: inline-block;
+            font-family: 'Shippori Mincho', serif;
+            font-size: 12px; font-weight: 600; letter-spacing: 2px;
+            color: var(--vermilion);
+            background: #fdf5f0; border: 1px solid #ecd6cf;
+            padding: 3px 10px; margin-bottom: 10px; border-radius: 3px;
+        }
+        .markdown-body { font-size: 14px; line-height: 1.85; color: var(--ink); word-break: break-word; }
+        .markdown-body h2, .markdown-body h3, .markdown-body h4 {
+            font-family: 'Shippori Mincho', serif;
+            color: var(--ink); font-weight: 600; margin: 14px 0 6px; letter-spacing: 1px;
+        }
+        .markdown-body h2 { font-size: 17px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+        .markdown-body h3 { font-size: 15px; color: var(--indigo); }
+        .markdown-body h4 { font-size: 14px; color: var(--vermilion); }
+        .markdown-body p { margin: 6px 0; }
+        .markdown-body ul, .markdown-body ol { margin: 6px 0 8px 20px; padding-left: 4px; }
+        .markdown-body li { margin: 3px 0; }
+        .markdown-body hr { border: none; border-top: 1px dashed var(--line); margin: 12px 0; }
+        .markdown-body code {
+            background: #f2ebe0; border: 1px solid #e4d9c8;
+            padding: 1px 5px; border-radius: 3px; font-size: 12px; color: var(--indigo);
+        }
+        .markdown-body strong { color: var(--ink); font-weight: 600; }
+        .md-section-banner {
+            font-family: 'Shippori Mincho', serif;
+            font-size: 13px; font-weight: 600; letter-spacing: 1.5px;
+            color: var(--indigo);
+            background: #f5f2eb; border-left: 3px solid var(--vermilion);
+            padding: 5px 10px; margin: 14px 0 8px;
+        }
+
+        /* ── 行程清单弹窗（升级版） ── */
+        .task-modal-card {
+            width: 680px; max-width: 92vw; max-height: 84vh;
+            background: var(--paper); border: 1px solid var(--line);
+            box-shadow: 0 10px 40px rgba(44,36,22,0.16);
+            display: flex; flex-direction: column; overflow: hidden;
+        }
+        .task-modal-head {
+            padding: 20px 24px 14px; border-bottom: 1px solid var(--line);
+            display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+            background: #fdfaf6;
+        }
+        .task-modal-head h2 {
+            font-family: 'Shippori Mincho', serif; font-size: 20px;
+            font-weight: 600; letter-spacing: 3px; color: var(--ink);
+        }
+        .task-summary-bar {
+            padding: 8px 24px; background: #f6f1e8; border-bottom: 1px solid var(--line);
+            font-size: 11px; color: var(--ink-light); letter-spacing: 1px;
+        }
+        .task-modal-body {
+            flex: 1; overflow-y: auto; padding: 14px 24px;
+            display: flex; flex-direction: column; gap: 12px;
+        }
+        .task-card {
+            background: #fffdf9; border: 1px solid var(--line);
+            padding: 14px 16px; border-radius: 4px;
+        }
+        .task-card.is-rejected { opacity: 0.65; }
+        .task-card-top {
+            display: flex; align-items: center; justify-content: space-between;
+            gap: 10px; flex-wrap: wrap;
+        }
+        .task-card-title {
+            display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+            font-size: 15px; font-weight: 600; color: var(--ink);
+        }
+        .task-seq {
+            font-size: 11px; color: var(--vermilion); background: #fdf3f0;
+            border: 1px solid #eccfc7; padding: 1px 6px; border-radius: 3px;
+        }
+        .task-date {
+            font-size: 11px; color: var(--ink-light); font-weight: 400;
+            background: #f5f0e8; padding: 2px 7px; border-radius: 3px;
+        }
+        .task-badge {
+            font-size: 11px; padding: 2px 8px; border-radius: 3px;
+            font-weight: 500; letter-spacing: 1px;
+        }
+        .task-badge.PENDING { background: #fdf3dc; color: #8b6514; border: 1px solid #ead49b; }
+        .task-badge.ACCEPTED { background: #e8f4ea; color: #2b6b3a; border: 1px solid #b9dfc1; }
+        .task-badge.REJECTED { background: #f2efea; color: #7a7062; border: 1px solid #d7cfc2; }
+        .task-badge.VISITED { background: #eaeff8; color: #2c4270; border: 1px solid #c2cde5; }
+        .task-details-list {
+            margin-top: 8px; padding-left: 10px; border-left: 2px solid #ebe3d5;
+            display: flex; flex-direction: column; gap: 4px;
+        }
+        .task-detail-item { font-size: 12px; line-height: 1.6; color: var(--ink-light); }
+        .task-detail-item b { color: var(--ink); font-weight: 600; }
+        .task-actions {
+            display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px;
+        }
+        .task-status-btn {
+            border: 1px solid var(--line); background: #fdfaf6; color: var(--ink-light);
+            font-family: inherit; font-size: 11px; padding: 5px 10px;
+            cursor: pointer; border-radius: 3px; transition: all 0.2s;
+        }
+        .task-status-btn:hover:not(:disabled) { border-color: var(--ink); color: var(--ink); }
+        .task-status-btn:disabled { opacity: 0.6; cursor: wait; }
+        .task-status-btn.active { font-weight: 600; }
+        .task-status-btn.active[data-status="PENDING"] { background: #fdf3dc; border-color: #c79a38; color: #7a5407; }
+        .task-status-btn.active[data-status="ACCEPTED"] { background: #2e6f40; border-color: #2e6f40; color: #fff; }
+        .task-status-btn.active[data-status="REJECTED"] { background: #7a7062; border-color: #7a7062; color: #fff; }
+        .task-status-btn.active[data-status="VISITED"] { background: var(--indigo); border-color: var(--indigo); color: #fff; }
+        .task-modal-foot {
+            padding: 12px 24px; border-top: 1px solid var(--line);
+            display: flex; justify-content: flex-end; gap: 8px; background: #fdfaf6;
+        }
+        .task-modal-foot button, .task-refresh-btn {
+            border: 1px solid var(--line); background: transparent; color: var(--ink);
+            font-family: inherit; font-size: 12px; letter-spacing: 2px;
+            padding: 7px 14px; cursor: pointer;
+        }
+        .task-modal-foot button:hover, .task-refresh-btn:hover {
+            background: var(--ink); color: var(--paper); border-color: var(--ink);
+        }
+
         @media (max-width: 768px) {
             .container { max-width: 100%; height: 100vh; border: none; box-shadow: none; }
             .version-grid { grid-template-columns: repeat(2, 1fr); }
@@ -436,6 +621,8 @@
                 <span class="status-val" id="status-engine">OrchestratorGraphAgent</span><br>
                 <span class="status-val" id="status-endpoint">/chat/stream/v3</span>
             </div>
+            <button class="account-chip" id="account-chip" type="button" onclick="openLogin()">未登录</button>
+            <button class="memory-toggle" id="task-toggle" onclick="openTasks()">清单</button>
             <button class="memory-toggle" id="memory-toggle" onclick="toggleMemory()">记忆</button>
         </div>
     </div>
@@ -545,6 +732,46 @@
     </div>
 </div>
 
+<div class="login-overlay" id="task-overlay">
+    <div class="task-modal-card">
+        <div class="task-modal-head">
+            <div>
+                <h2>行程清单</h2>
+                <p class="login-hint" style="margin-bottom:0;">只显示当前聊天窗口。点击状态直接写库，不经过模型。</p>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+                <button type="button" class="task-refresh-btn" onclick="loadTasks()">刷 新</button>
+                <button type="button" class="memory-close" onclick="closeTasks()" title="关闭">✕</button>
+            </div>
+        </div>
+        <div class="task-summary-bar" id="task-summary-bar">读取中…</div>
+        <div class="task-modal-body" id="task-list">加载中…</div>
+        <div class="task-modal-foot">
+            <button type="button" onclick="closeTasks()">关 闭</button>
+        </div>
+    </div>
+</div>
+
+<div class="login-overlay" id="login-overlay">
+    <form class="login-card" id="login-form">
+        <h2>登 录</h2>
+        <p class="login-hint">演示账号，口令明文只存在本地库。红豆是空白账号，默认用户能看到迁过来的旧会话。</p>
+        <label for="login-username">账号</label>
+        <input id="login-username" name="username" autocomplete="username" required>
+        <label for="login-password">密码</label>
+        <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+        <div class="demo-accounts">
+            <button type="button" onclick="fillDemo('yonghu')">默认用户</button>
+            <button type="button" onclick="fillDemo('hongdou')">红豆</button>
+        </div>
+        <div class="login-actions">
+            <button type="submit">进 入</button>
+            <button type="button" onclick="logout()" id="logout-btn" style="background:transparent;color:var(--ink);">退出</button>
+        </div>
+        <div class="login-error" id="login-error"></div>
+    </form>
+</div>
+
 <script>
     const VERSIONS = {
         v0: { endpoint: '/api/aiagent/chat/stream/v0', icon: '🔄', emoji: '🐱', title: 'ReAct 引擎', subtitle: 'v0 · while-if-else', engine: 'DualCoreReactEngine', footer: 'v0 · DeepSeek Planner + Qwen Worker + RAG', color: '#4a6741' },
@@ -553,16 +780,80 @@
         v3: { endpoint: '/api/aiagent/chat/stream/v3', icon: '🧬', emoji: '🐱', title: '旅行计划', subtitle: 'v3 · 两层Graph嵌套', engine: 'OrchestratorGraphAgent', footer: 'v3 · Spring AI Alibaba Graph Core', color: '#b5343a' }
     };
     let currentVersion = 'v3';
-    // 会话级 traceId：页面加载生成一次，刷新页面才会变新；不刷新则一直保持
-    const SESSION_TRACE_ID = 'tr-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+    function nextTraceId() {
+        return 'tr-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+    }
+    let currentTraceId = nextTraceId();
     const chatContainer = document.getElementById('chat-container');
     const userInput = document.getElementById('user-input');
     const sendBtn = document.getElementById('send-btn');
     const stopBtn = document.getElementById('stop-btn');
     const endpointBadge = document.getElementById('endpoint-badge');
 
+    const TOKEN_KEY = 'travel-auth-token';
+    const SESSION_ID_KEY = 'travel-session-id';
+    let currentAuth = null;
+
+    function authHeaders(extra) {
+        const headers = Object.assign({ 'Authorization': 'Bearer ' + (localStorage.getItem(TOKEN_KEY) || '') }, extra || {});
+        return headers;
+    }
+    function currentSessionId() {
+        let id = localStorage.getItem(SESSION_ID_KEY);
+        if (!id) {
+            id = 'session_001';
+            localStorage.setItem(SESSION_ID_KEY, id);
+        }
+        return id;
+    }
+    function renderAccount() {
+        const chip = document.getElementById('account-chip');
+        chip.textContent = currentAuth ? currentAuth.displayName : '未登录';
+    }
+    function openLogin() {
+        document.getElementById('login-error').textContent = '';
+        document.getElementById('login-overlay').classList.add('open');
+    }
+    function closeLogin() {
+        document.getElementById('login-overlay').classList.remove('open');
+    }
+    function fillDemo(username) {
+        document.getElementById('login-username').value = username;
+        document.getElementById('login-password').value = '123456';
+    }
+    async function bootAuth() {
+        const token = localStorage.getItem(TOKEN_KEY);
+        if (!token) {
+            currentAuth = null;
+            renderAccount();
+            openLogin();
+            return;
+        }
+        try {
+            const res = await fetch(API_BASE + '/api/auth/me', { headers: authHeaders() });
+            if (!res.ok) throw new Error('unauthorized');
+            const body = await res.json();
+            currentAuth = body.data;
+            renderAccount();
+        } catch (e) {
+            localStorage.removeItem(TOKEN_KEY);
+            currentAuth = null;
+            renderAccount();
+            openLogin();
+        }
+    }
+    async function logout() {
+        try {
+            await fetch(API_BASE + '/api/auth/logout', { method: 'POST', headers: authHeaders() });
+        } catch (e) { /* 网络失败也清本地令牌 */ }
+        localStorage.removeItem(TOKEN_KEY);
+        currentAuth = null;
+        renderAccount();
+        openLogin();
+    }
+
     // ── 停止功能状态：当前进行中的 SSE 流 ──
-    let currentEventSource = null;
+    let currentAbort = null;
     let isStreaming = false;
     let currentResponseWrapper = null;
     let currentAgentName = null;
@@ -595,46 +886,173 @@
         document.getElementById('footer-engine').innerHTML = '<b>' + currentVersion + '</b> · ' + v.engine;
     })();
 
-    /* ── 打字机引擎 ── */
-    let typewriterBuffer = [];
-    let typewriterTarget = null;
-    let typewriterRunning = false;
-    const TYPEWRITER_INTERVAL = 25; // ms/字
+    /* ── 流式分段与增量 Markdown 打字机引擎 ── */
+    let activeStreamState = null;
 
-    function typewriterEnqueue(html, instant = false) {
-        if (!typewriterTarget) return;
-        if (instant) {
-            typewriterTarget.innerHTML += html;
-            chatContainer.scrollTop = chatContainer.scrollHeight;
-            return;
-        }
-        typewriterBuffer.push(html);
-        if (!typewriterRunning) pumpTypewriter();
+    const TASK_SIGNAL_MARKER = '__EVENT__:TASKS_UPDATED';
+    const PROGRESS_LINE_RE = /^\s*(?:[✨🧠🛠️📋🤔⏰📡🔄⏹]|🎉\s*正在为您汇总结果|✅\s*[^\n]*处理完毕)/;
+    const FINAL_BANNER_RE = /^\s*🎉\s*最终规划完成[：:]\s*\n?/;
+
+    function createStreamState(responseWrapper) {
+        const textRoot = responseWrapper.querySelector('.text-content');
+        textRoot.innerHTML = '<div class="stream-progress-list"></div><div class="markdown-body"></div>';
+        return {
+            responseWrapper,
+            progressEl: textRoot.querySelector('.stream-progress-list'),
+            answerEl: textRoot.querySelector('.markdown-body'),
+            rawAnswerText: '',
+            renderedChars: 0,
+            bannerShown: false,
+            timer: null,
+            streamEnded: false,
+            finalized: false,
+            pendingOpenTasksModal: false,
+            traceId: null,
+            agentName: null
+        };
     }
 
-    function pumpTypewriter() {
-        if (typewriterBuffer.length === 0) { typewriterRunning = false; return; }
-        typewriterRunning = true;
-        let chunk = typewriterBuffer.shift();
-        let i = 0;
-        const timer = setInterval(() => {
-            if (i < chunk.length) {
-                // 按 HTML 实体 / 标签整体推进，避免截断
-                let end = i;
-                if (chunk[end] === '<') { end = chunk.indexOf('>', end) + 1; }
-                else if (chunk[end] === '&') { end = chunk.indexOf(';', end) + 1; }
-                else { end = i + 1; }
-                typewriterTarget.innerHTML += chunk.substring(i, end);
-                i = end;
+    function appendProgressItem(state, text) {
+        if (!state || !state.progressEl) return;
+        const item = document.createElement('div');
+        item.className = 'system-log';
+        item.innerHTML = escapeHtml(text.trim()).replace(/\n/g, '<br>');
+        state.progressEl.appendChild(item);
+        chatContainer.scrollTop = chatContainer.scrollHeight;
+    }
+
+    function renderMarkdown(md) {
+        if (!md) return '';
+        const escaped = escapeHtml(md).replace(/\r\n?/g, '\n');
+        const lines = escaped.split('\n');
+        const html = [];
+        let listType = null;
+        let paraLines = [];
+
+        const flushPara = () => {
+            if (paraLines.length > 0) {
+                html.push('<p>' + paraLines.map(formatInlineMd).join('<br>') + '</p>');
+                paraLines = [];
+            }
+        };
+        const flushList = () => {
+            if (listType) {
+                html.push('</' + listType + '>');
+                listType = null;
+            }
+        };
+
+        for (const rawLine of lines) {
+            const line = rawLine.trimEnd();
+            const trimmed = line.trim();
+
+            if (!trimmed) {
+                flushPara();
+                flushList();
+                continue;
+            }
+            const bannerMatch = trimmed.match(/^═{2,}\s*(.+?)\s*═{2,}$/);
+            if (bannerMatch) {
+                flushPara();
+                flushList();
+                html.push('<div class="md-section-banner">' + formatInlineMd(bannerMatch[1]) + '</div>');
+                continue;
+            }
+            if (/^-{3,}$/.test(trimmed)) {
+                flushPara();
+                flushList();
+                html.push('<hr>');
+                continue;
+            }
+            const hMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+            if (hMatch) {
+                flushPara();
+                flushList();
+                const tag = 'h' + Math.min(4, hMatch[1].length + 1);
+                html.push('<' + tag + '>' + formatInlineMd(hMatch[2]) + '</' + tag + '>');
+                continue;
+            }
+            const ulMatch = trimmed.match(/^(?:[-*]|·)\s+(.+)$/);
+            if (ulMatch) {
+                flushPara();
+                if (listType !== 'ul') {
+                    flushList();
+                    listType = 'ul';
+                    html.push('<ul>');
+                }
+                html.push('<li>' + formatInlineMd(ulMatch[1]) + '</li>');
+                continue;
+            }
+            const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+            if (olMatch) {
+                flushPara();
+                if (listType !== 'ol') {
+                    flushList();
+                    listType = 'ol';
+                    html.push('<ol>');
+                }
+                html.push('<li>' + formatInlineMd(olMatch[1]) + '</li>');
+                continue;
+            }
+            flushList();
+            paraLines.push(trimmed);
+        }
+        flushPara();
+        flushList();
+        return html.join('');
+    }
+
+    function formatInlineMd(text) {
+        return text
+            .replace(/`([^`]+)`/g, '<code>$1</code>')
+            .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    }
+
+    function enqueueAnswerText(state, text) {
+        if (!state || !text) return;
+        state.rawAnswerText += text;
+        if (state.timer) return;
+        state.timer = setInterval(() => {
+            if (state.renderedChars < state.rawAnswerText.length) {
+                const remaining = state.rawAnswerText.length - state.renderedChars;
+                const step = Math.max(2, Math.ceil(remaining / 36));
+                state.renderedChars = Math.min(state.rawAnswerText.length, state.renderedChars + step);
+                state.answerEl.innerHTML = renderMarkdown(state.rawAnswerText.slice(0, state.renderedChars));
                 chatContainer.scrollTop = chatContainer.scrollHeight;
             } else {
-                clearInterval(timer);
-                pumpTypewriter(); // 取下一段
+                clearInterval(state.timer);
+                state.timer = null;
+                maybeFinalizeStream(state);
             }
-        }, TYPEWRITER_INTERVAL);
+        }, 16);
     }
 
-    const STATUS_EMOJI_RE = /[🧠🛠️✅📋🎉🤔⏰📡✨🔄]/;
+    function handleIncomingSseData(state, data) {
+        if (!state || data == null) return;
+        const trimmed = data.trim();
+        if (trimmed === TASK_SIGNAL_MARKER) {
+            state.pendingOpenTasksModal = true;
+            return;
+        }
+        const finalMatch = data.match(FINAL_BANNER_RE);
+        if (finalMatch) {
+            if (!state.bannerShown) {
+                state.bannerShown = true;
+                const banner = document.createElement('div');
+                banner.className = 'final-plan-banner';
+                banner.textContent = '🎉 最终规划完成';
+                state.progressEl.appendChild(banner);
+            }
+            const body = data.slice(finalMatch[0].length);
+            enqueueAnswerText(state, body);
+            return;
+        }
+        if (PROGRESS_LINE_RE.test(data) && trimmed.length < 260) {
+            appendProgressItem(state, data);
+            return;
+        }
+        enqueueAnswerText(state, data);
+    }
 
     async function handleSend() {
         const prompt = userInput.value.trim();
@@ -642,47 +1060,94 @@
         appendMessage('user', prompt);
         userInput.value = '';
         const responseId = 'resp-' + Date.now();
-        const traceId = SESSION_TRACE_ID;
+        const traceId = nextTraceId();
+        currentTraceId = traceId;
         const responseWrapper = appendMessage('agent', '', responseId);
-        typewriterTarget = responseWrapper.querySelector('.text-content');
-        typewriterBuffer = [];
-        typewriterRunning = false;
+        const streamState = createStreamState(responseWrapper);
+        activeStreamState = streamState;
 
+        if (!currentAuth) {
+            openLogin();
+            return;
+        }
         const v = VERSIONS[currentVersion];
         const agentName = v.engine;
-        const sseUrl = `http://localhost:8080${v.endpoint}?prompt=${encodeURIComponent(prompt)}&sessionId=hongdou_master&chatId=session_001&traceId=${SESSION_TRACE_ID}`;
-        const eventSource = new EventSource(sseUrl);
-        // 停止功能：保存当前流上下文（停止按钮 / onerror 都要用）
-        currentEventSource = eventSource;
+        streamState.traceId = traceId;
+        streamState.agentName = agentName;
+        const sseUrl = `${API_BASE}${v.endpoint}?prompt=${encodeURIComponent(prompt)}&sessionId=${encodeURIComponent(currentSessionId())}&traceId=${traceId}`;
+        const abort = new AbortController();
+        currentAbort = abort;
         currentResponseWrapper = responseWrapper;
         currentAgentName = agentName;
         isStreaming = true;
-        // 停止接口只对 v3（可协作式取消）生效；v0/v1/v2 同步阻塞模型不做
         stopBtn.disabled = currentVersion !== 'v3';
-        eventSource.onmessage = (event) => {
-            const data = event.data;
-            const formattedData = data.replace(/\n/g, '<br>');
-            const isStatus = STATUS_EMOJI_RE.test(data);
-            typewriterEnqueue(
-                isStatus ? `<div class="system-log">${formattedData}</div>` : formattedData,
-                isStatus // 状态行即时显示，正文打字机
-            );
-        };
-        eventSource.onerror = () => {
-            eventSource.close();
+        try {
+            const res = await fetch(sseUrl, {
+                headers: authHeaders({ 'Accept': 'text/event-stream' }),
+                signal: abort.signal
+            });
+            if (res.status === 401) {
+                await logout();
+                appendProgressItem(streamState, '登录已失效，请重新登录。');
+                return;
+            }
+            if (!res.ok || !res.body) {
+                appendProgressItem(streamState, '请求失败：' + res.status);
+                return;
+            }
+            await readSse(res.body, (data) => handleIncomingSseData(streamState, data));
+        } catch (e) {
+            if (e.name === 'AbortError') {
+                appendProgressItem(streamState, '⏹ 已停止本次规划');
+            } else {
+                appendProgressItem(streamState, '连接中断');
+            }
+        } finally {
             isStreaming = false;
             stopBtn.disabled = true;
-            // 不清 typewriterTarget，让打字机自然排空 buffer
-            // SSE 结束后添加反馈按钮
-            finalizeStream(responseWrapper, traceId, agentName);
-        };
+            currentAbort = null;
+            streamState.streamEnded = true;
+            maybeFinalizeStream(streamState);
+        }
     }
 
-    /** SSE 收尾公共逻辑（正常结束 / 用户停止都走这里）：追加反馈按钮 */
-    function finalizeStream(responseWrapper, traceId, agentName) {
-        setTimeout(() => {
-            appendFeedbackBar(responseWrapper, traceId, agentName);
-        }, 500);
+    async function readSse(body, onData) {
+        const reader = body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            let split;
+            while ((split = buffer.indexOf('\n\n')) >= 0) {
+                const block = buffer.slice(0, split).replace(/\r/g, '');
+                buffer = buffer.slice(split + 2);
+                const data = block.split('\n')
+                    .filter(line => line.startsWith('data:'))
+                    .map(line => line.slice(5).replace(/^ /, ''))
+                    .join('\n');
+                if (data !== '') onData(data);
+            }
+        }
+        const tail = buffer.replace(/\r/g, '').trim();
+        if (tail) {
+            const data = tail.split('\n')
+                .filter(line => line.startsWith('data:'))
+                .map(line => line.slice(5).replace(/^ /, ''))
+                .join('\n');
+            if (data !== '') onData(data);
+        }
+    }
+
+    /** SSE 与打字机双双收尾后再追加底部交互栏，并按需弹出行程清单 */
+    function maybeFinalizeStream(state) {
+        if (!state || state.finalized || !state.streamEnded || state.timer) return;
+        state.finalized = true;
+        appendFeedbackBar(state.responseWrapper, state.traceId, state.agentName, state.pendingOpenTasksModal);
+        if (state.pendingOpenTasksModal) {
+            setTimeout(() => openTasks({ onlyIfNonEmpty: true }), 280);
+        }
     }
 
     /** 用户点「停止」：通知后端协作式取消 + 关闭前端 SSE */
@@ -691,19 +1156,18 @@
         isStreaming = false;
         stopBtn.disabled = true;
         try {
-            await fetch(`http://localhost:8080/api/aiagent/chat/stop?traceId=${SESSION_TRACE_ID}`, { method: 'POST' });
+            await fetch(`${API_BASE}/api/aiagent/chat/stop?traceId=${currentTraceId}`, {
+                method: 'POST',
+                headers: authHeaders()
+            });
         } catch (e) {
             console.error('停止请求失败:', e);
         }
-        if (currentEventSource) currentEventSource.close();
-        // 清空打字机残余，立即展示停止状态（后端 dispose 后不会再来新内容）
-        typewriterBuffer = [];
-        typewriterRunning = false;
-        appendSystemLog('⏹ 已停止本次规划');
-        if (currentResponseWrapper) {
-            finalizeStream(currentResponseWrapper, SESSION_TRACE_ID, currentAgentName);
+        if (currentAbort) currentAbort.abort();
+        if (activeStreamState && activeStreamState.timer) {
+            clearInterval(activeStreamState.timer);
+            activeStreamState.timer = null;
         }
-        currentEventSource = null;
     }
 
     function appendMessage(role, text, id = '') {
@@ -735,7 +1199,7 @@
     let currentFeedbackAgentName = null;
     let selectedReason = null;
 
-    function appendFeedbackBar(wrapper, traceId, agentName) {
+    function appendFeedbackBar(wrapper, traceId, agentName, hasTasksUpdate = false) {
         const feedbackBar = document.createElement('div');
         feedbackBar.className = 'feedback-bar';
         feedbackBar.innerHTML = `
@@ -744,6 +1208,9 @@
             </button>
             <button class="feedback-btn" data-type="dislike" onclick="openDislikeModal(this, '${traceId}', '${agentName}')">
                 👎 <span class="feedback-btn-label">踩</span>
+            </button>
+            <button class="feedback-btn" type="button" onclick="openTasks()" style="margin-left:auto;">
+                📋 <span class="feedback-btn-label">${hasTasksUpdate ? '确认行程清单' : '行程清单'}</span>
             </button>
         `;
         wrapper.querySelector('.msg-agent').appendChild(feedbackBar);
@@ -772,7 +1239,7 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     traceId: traceId,
-                    userId: 'hongdou_master',
+                    userId: currentAuth ? currentAuth.userId : '',
                     agentName: agentName,
                     rating: 1,
                     comment: null
@@ -841,7 +1308,7 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     traceId: currentFeedbackTraceId,
-                    userId: 'hongdou_master',
+                    userId: currentAuth ? currentAuth.userId : '',
                     agentName: currentFeedbackAgentName,
                     rating: -1,
                     comment: fullComment || null
@@ -884,7 +1351,10 @@
         const body = document.getElementById('memory-panel-body');
         body.textContent = '加载中…';
         try {
-            const res = await fetch('http://localhost:8080/api/aiagent/memory/view?sessionId=hongdou_master&chatId=session_001');
+            const res = await fetch(`${API_BASE}/api/aiagent/memory/view?sessionId=${encodeURIComponent(currentSessionId())}`, {
+                headers: authHeaders()
+            });
+            if (res.status === 401) { body.textContent = '未登录'; openLogin(); return; }
             body.textContent = await res.text() || '暂无记录';
         } catch(e) { body.textContent = '获取失败: ' + e.message; }
     }
@@ -892,6 +1362,155 @@
         const btn = document.getElementById('memory-auto-btn');
         if (memoryAutoRefresh) { clearInterval(memoryAutoRefresh); memoryAutoRefresh = null; btn.classList.remove('auto-on'); btn.textContent = '自动 OFF'; }
         else { memoryAutoRefresh = setInterval(fetchMemory, 5000); btn.classList.add('auto-on'); btn.textContent = '自动 ON'; }
+    }
+
+    document.getElementById('login-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const error = document.getElementById('login-error');
+        error.textContent = '';
+        try {
+            const res = await fetch(API_BASE + '/api/auth/login', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    username: document.getElementById('login-username').value,
+                    password: document.getElementById('login-password').value
+                })
+            });
+            const body = await res.json();
+            if (!res.ok || !body.data || !body.data.token) {
+                error.textContent = (body && body.message) || '登录失败';
+                return;
+            }
+            localStorage.setItem(TOKEN_KEY, body.data.token);
+            currentAuth = body.data;
+            renderAccount();
+            closeLogin();
+        } catch (e) {
+            error.textContent = '连不上服务';
+        }
+    });
+    bootAuth();
+
+    const TASK_STATUS_META = {
+        PENDING: { label: '待确认' },
+        ACCEPTED: { label: '计划去' },
+        REJECTED: { label: '不去' },
+        VISITED: { label: '已去过' }
+    };
+
+    async function openTasks(options = {}) {
+        if (!currentAuth) { openLogin(); return; }
+        if (!options.onlyIfNonEmpty) {
+            document.getElementById('task-overlay').classList.add('open');
+        }
+        const rows = await loadTasks();
+        if (options.onlyIfNonEmpty && rows && rows.length > 0) {
+            document.getElementById('task-overlay').classList.add('open');
+        }
+    }
+    function closeTasks() {
+        document.getElementById('task-overlay').classList.remove('open');
+    }
+    async function loadTasks() {
+        const box = document.getElementById('task-list');
+        const summaryBar = document.getElementById('task-summary-bar');
+        box.textContent = '加载中…';
+        summaryBar.textContent = '读取中…';
+        const res = await fetch(API_BASE + '/api/travel-tasks?sessionId=' + encodeURIComponent(currentSessionId()), {
+            headers: authHeaders()
+        });
+        if (res.status === 401) { closeTasks(); openLogin(); return []; }
+        const body = await res.json();
+        const rows = body.data || [];
+        const counts = { PENDING: 0, ACCEPTED: 0, REJECTED: 0, VISITED: 0 };
+        rows.forEach(r => { if (counts[r.status] !== undefined) counts[r.status]++; });
+        summaryBar.textContent = `共 ${rows.length} 项 · 待确认 ${counts.PENDING} · 计划去 ${counts.ACCEPTED} · 不去 ${counts.REJECTED} · 已去过 ${counts.VISITED}`;
+        if (rows.length === 0) {
+            box.textContent = '这个窗口还没有行程。';
+            return rows;
+        }
+        box.innerHTML = '';
+        rows.forEach((row, idx) => {
+            const card = document.createElement('div');
+            card.className = 'task-card' + (row.status === 'REJECTED' ? ' is-rejected' : '');
+            const statusMeta = TASK_STATUS_META[row.status] || { label: row.status };
+            const seqText = '#' + (row.seq || idx + 1);
+            const dateBadge = row.plannedDate ? `<span class="task-date">📅 ${escapeHtml(row.plannedDate)}</span>` : '';
+
+            const top = document.createElement('div');
+            top.className = 'task-card-top';
+            top.innerHTML = `
+                <div class="task-card-title">
+                    <span class="task-seq">${seqText}</span>
+                    <span>${escapeHtml(row.destination)}</span>
+                    ${dateBadge}
+                </div>
+                <span class="task-badge ${escapeHtml(row.status)}">${escapeHtml(statusMeta.label)} (${escapeHtml(row.status)})</span>
+            `;
+            card.appendChild(top);
+
+            const details = row.details || [];
+            if (details.length > 0) {
+                const detailList = document.createElement('div');
+                detailList.className = 'task-details-list';
+                details.forEach(item => {
+                    const d = document.createElement('div');
+                    d.className = 'task-detail-item';
+                    d.innerHTML = '<b>' + escapeHtml(item.poiName || '明细') + '</b>'
+                        + (item.detailSummary ? '：' + escapeHtml(item.detailSummary) : '');
+                    detailList.appendChild(d);
+                });
+                card.appendChild(detailList);
+            }
+
+            const actions = document.createElement('div');
+            actions.className = 'task-actions';
+            ['PENDING', 'ACCEPTED', 'REJECTED', 'VISITED'].forEach(status => {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'task-status-btn' + (row.status === status ? ' active' : '');
+                button.dataset.status = status;
+                button.textContent = TASK_STATUS_META[status].label;
+                button.onclick = () => patchTask(row.id, status, button, actions);
+                actions.appendChild(button);
+            });
+            card.appendChild(actions);
+            box.appendChild(card);
+        });
+        return rows;
+    }
+    async function patchTask(id, status, clickedBtn, actionsWrap) {
+        if (actionsWrap) {
+            actionsWrap.querySelectorAll('button').forEach(b => b.disabled = true);
+        }
+        try {
+            const res = await fetch(API_BASE + '/api/travel-tasks/' + id + '/status?sessionId=' + encodeURIComponent(currentSessionId()), {
+                method: 'PATCH',
+                headers: authHeaders({ 'Content-Type': 'application/json' }),
+                body: JSON.stringify({ status })
+            });
+            if (!res.ok) {
+                const body = await res.json().catch(() => ({}));
+                alert(body.message || '修改失败');
+                if (actionsWrap) {
+                    actionsWrap.querySelectorAll('button').forEach(b => b.disabled = false);
+                }
+                return;
+            }
+            await loadTasks();
+        } catch (e) {
+            alert('网络异常，修改失败');
+            if (actionsWrap) {
+                actionsWrap.querySelectorAll('button').forEach(b => b.disabled = false);
+            }
+        }
+    }
+    function escapeHtml(value) {
+        return String(value == null ? '' : value)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
     }
 </script>
 </body>

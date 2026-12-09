@@ -132,3 +132,14 @@ max-loop-times:
 
 # Tavily 搜索 API Key
 tavily-api-secret: your-tavily-api-key
+
+# 行程清单只读账号。角色由 sql/v5.4/03_user_travel_task.sql 创建。
+travel-task:
+  reader:
+    url: jdbc:postgresql://localhost:5432/travel_hub
+    username: travel_task_reader
+    password: travel_task_reader
+  writer:
+    url: jdbc:postgresql://localhost:5432/travel_hub
+    username: travel_task_writer
+    password: travel_task_writer

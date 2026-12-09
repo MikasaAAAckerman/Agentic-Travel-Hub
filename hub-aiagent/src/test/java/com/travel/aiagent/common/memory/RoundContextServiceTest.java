@@ -44,9 +44,9 @@ class RoundContextServiceTest {
     @Test
     @DisplayName("历史反转成正序、轮次重排，本轮结果单独取出")
     void assemblesSummaryHistoryAndCurrentResults() {
-        when(repository.findCompacts(anyString())).thenReturn(List.of(compact("早期摘要")));
+        when(repository.findCompacts(anyString(), anyString())).thenReturn(List.of(compact("早期摘要")));
         // findRecentVisible 返回倒序
-        when(repository.findRecentVisible(anyString(), anyInt()))
+        when(repository.findRecentVisible(anyString(), anyString(), anyInt()))
                 .thenReturn(List.of(history("u2", "a2"), history("u1", "a1")));
 
         SubAgentResultVO result = SubAgentResultVO.builder().agent("FoodAgent").conclusion("三家餐厅").build();
@@ -54,7 +54,7 @@ class RoundContextServiceTest {
         inFlight.setSubAgentResults(List.of(result));
         when(roundMemory.getRounds(anyString(), anyString())).thenReturn(List.of(inFlight));
 
-        RoundContextService.PlannerMemory memory = service.loadPlannerMemory("s1", "c1");
+        RoundContextService.PlannerMemory memory = service.loadPlannerMemory("u1", "s1");
 
         assertThat(memory.historySummary()).isEqualTo("早期摘要");
         assertThat(memory.recentRounds()).hasSize(2);
@@ -70,35 +70,35 @@ class RoundContextServiceTest {
     @Test
     @DisplayName("多段摘要按时间顺序拼接")
     void multipleSummariesAreJoined() {
-        when(repository.findCompacts(anyString())).thenReturn(List.of(compact("第一段"), compact("第二段")));
-        when(repository.findRecentVisible(anyString(), anyInt())).thenReturn(List.of());
+        when(repository.findCompacts(anyString(), anyString())).thenReturn(List.of(compact("第一段"), compact("第二段")));
+        when(repository.findRecentVisible(anyString(), anyString(), anyInt())).thenReturn(List.of());
         when(roundMemory.getRounds(anyString(), anyString())).thenReturn(List.of());
 
-        assertThat(service.loadPlannerMemory("s1", "c1").historySummary())
+        assertThat(service.loadPlannerMemory("u1", "s1").historySummary())
                 .isEqualTo("第一段\n\n第二段");
     }
 
     @Test
     @DisplayName("多段摘要全部拼接，不截断")
     void allSummariesAreJoined() {
-        when(repository.findCompacts(anyString())).thenReturn(List.of(
+        when(repository.findCompacts(anyString(), anyString())).thenReturn(List.of(
                 compact("第一段"), compact("第二段"), compact("第三段"), compact("第四段")));
-        when(repository.findRecentVisible(anyString(), anyInt())).thenReturn(List.of());
+        when(repository.findRecentVisible(anyString(), anyString(), anyInt())).thenReturn(List.of());
         when(roundMemory.getRounds(anyString(), anyString())).thenReturn(List.of());
 
-        assertThat(service.loadPlannerMemory("s1", "c1").historySummary())
+        assertThat(service.loadPlannerMemory("u1", "s1").historySummary())
                 .isEqualTo("第一段\n\n第二段\n\n第三段\n\n第四段");
     }
 
     @Test
     @DisplayName("当前轮已完成 -> 不重复带出执行结果")
     void finishedRoundHasNoCurrentResults() {
-        when(repository.findCompacts(anyString())).thenReturn(List.of());
-        when(repository.findRecentVisible(anyString(), anyInt())).thenReturn(List.of(history("u1", "a1")));
+        when(repository.findCompacts(anyString(), anyString())).thenReturn(List.of());
+        when(repository.findRecentVisible(anyString(), anyString(), anyInt())).thenReturn(List.of(history("u1", "a1")));
         when(roundMemory.getRounds(anyString(), anyString()))
                 .thenReturn(List.of(RoundVO.builder().round(1).userInput("u1").finalReply("a1").build()));
 
-        RoundContextService.PlannerMemory memory = service.loadPlannerMemory("s1", "c1");
+        RoundContextService.PlannerMemory memory = service.loadPlannerMemory("u1", "s1");
 
         assertThat(memory.recentRounds()).hasSize(1);
         assertThat(memory.currentSubAgentResults()).isEmpty();
@@ -107,11 +107,11 @@ class RoundContextServiceTest {
     @Test
     @DisplayName("DB 读失败时 fail-open：历史与摘要都空，本轮结果照常返回")
     void databaseFailureFailsOpen() {
-        when(repository.findCompacts(anyString())).thenThrow(new RuntimeException("connection refused"));
-        when(repository.findRecentVisible(anyString(), anyInt())).thenThrow(new RuntimeException("connection refused"));
+        when(repository.findCompacts(anyString(), anyString())).thenThrow(new RuntimeException("connection refused"));
+        when(repository.findRecentVisible(anyString(), anyString(), anyInt())).thenThrow(new RuntimeException("connection refused"));
         when(roundMemory.getRounds(anyString(), anyString())).thenReturn(List.of(currentRound("u1")));
 
-        RoundContextService.PlannerMemory memory = service.loadPlannerMemory("s1", "c1");
+        RoundContextService.PlannerMemory memory = service.loadPlannerMemory("u1", "s1");
 
         assertThat(memory.historySummary()).isNull();
         assertThat(memory.recentRounds()).isEmpty();
@@ -121,11 +121,11 @@ class RoundContextServiceTest {
     @Test
     @DisplayName("什么都没有 -> 全空（初次对话）")
     void emptyWhenNothingExists() {
-        when(repository.findCompacts(anyString())).thenReturn(List.of());
-        when(repository.findRecentVisible(anyString(), anyInt())).thenReturn(List.of());
+        when(repository.findCompacts(anyString(), anyString())).thenReturn(List.of());
+        when(repository.findRecentVisible(anyString(), anyString(), anyInt())).thenReturn(List.of());
         when(roundMemory.getRounds(anyString(), anyString())).thenReturn(List.of());
 
-        RoundContextService.PlannerMemory memory = service.loadPlannerMemory("s1", "c1");
+        RoundContextService.PlannerMemory memory = service.loadPlannerMemory("u1", "s1");
 
         assertThat(memory.historySummary()).isNull();
         assertThat(memory.recentRounds()).isEmpty();

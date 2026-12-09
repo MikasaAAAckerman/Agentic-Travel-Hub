@@ -2,6 +2,7 @@ package com.travel.aiagent.v3;
 
 import com.alibaba.cloud.ai.graph.CompiledGraph;
 import com.alibaba.cloud.ai.graph.OverAllState;
+import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.travel.aiagent.common.constant.GraphStateKey;
 import com.travel.aiagent.common.core.constraint.ConstraintAuditor;
 import com.travel.aiagent.common.core.constraint.ConstraintNormalizer;
@@ -21,6 +22,7 @@ import com.travel.aiagent.common.metrics.AgentMetrics;
 import com.travel.aiagent.common.session.AgentSessionRegistry;
 import com.travel.aiagent.v3.agents.BaseTravelGraphAgent;
 import com.travel.aiagent.v3.agents.FoodGraphAgent;
+import com.travel.aiagent.v3.agents.UserTravelTaskAgent;
 import com.travel.aiagent.v3.edge.OrchestratorGraphEdge;
 import com.travel.aiagent.v3.edge.SubAgentGraphEdge;
 import com.travel.aiagent.v3.graph.OrchestratorGraph;
@@ -66,7 +68,8 @@ import static org.mockito.Mockito.when;
 class ConstraintGovernanceSmokeTest {
 
     private static final String USER_ID = "u-smoke";
-    private static final String CHAT_ID = "c-smoke";
+    private static final String SESSION_ID = "session_001";
+    private static final Long CHAT_ID = 101L;
     private static final String TRACE_ID = "tr-smoke";
     private static final String USER_INPUT = "我对海鲜过敏，预算5000，9月17号到23号去广州";
 
@@ -95,8 +98,9 @@ class ConstraintGovernanceSmokeTest {
         when(roundMemory.getRounds(any(), any())).thenReturn(List.of());
         when(roundContextService.loadPlannerMemory(any(), any()))
                 .thenReturn(new RoundContextService.PlannerMemory("", List.of(), List.of()));
-        when(worker.doWorkWithRagParallel(any()))
-                .thenReturn(new WorkDetailVO(true, "找到 3 家可避开海鲜的餐厅"));
+        when(worker.doWorkWithRagParallel(any())).thenReturn(new WorkDetailVO(true, "找到 3 家可避开海鲜的餐厅"));
+        when(worker.doWorkWithRagParallel(any(), any())).thenReturn(new WorkDetailVO(true, "找到 3 家可避开海鲜的餐厅"));
+        when(worker.executeWork(any(), any(), any(), any())).thenReturn(new WorkDetailVO(true, "已完成清单操作"));
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -197,11 +201,71 @@ class ConstraintGovernanceSmokeTest {
                 .anyMatch(hint -> hint.contains("被当成了"));
     }
 
+    @Test
+    @DisplayName("轻态约束隔离：UserTravelTaskAgent 不下发全局约束、不强制回执，并透传上游 Prompt/固定工具组/chatId")
+    void taskAgentSkipsConstraintGovernanceAndUsesUnifiedWorker() {
+        planner.dispatchSequence = List.of("UserTravelTaskAgent");
+        planner.setSubScript(List.of(
+                toolCall(),
+                finish())); // 不填 constraintUse 也必须一次放行
+
+        Optional<OverAllState> state = runGraph();
+
+        assertThat(state).isPresent();
+        assertThat(planner.capturedRequireReceipt.get()).isFalse();
+        assertThat(counter("constraint.audit.total", "result", "pass")).isZero();
+        assertThat(counterNoTag("constraint.audit.reject.total")).isZero();
+        org.mockito.Mockito.verify(worker).executeWork(
+                any(),
+                org.mockito.ArgumentMatchers.argThat(p -> p != null && p.contains("v_travel_task_detail_safe")),
+                org.mockito.ArgumentMatchers.eq("UserTravelTaskAgent"),
+                org.mockito.ArgumentMatchers.argThat(ctx ->
+                        USER_ID.equals(ctx.get("userId"))
+                                && SESSION_ID.equals(ctx.get("sessionId"))
+                                && CHAT_ID.equals(ctx.get("chatId"))));
+    }
+
+    @Test
+    @DisplayName("多专家串联 + 同图连续两次 stream 执行：不触发 ConstraintSet/TurnVO 检查点序列化退化，也不跨轮串台")
+    void multiDispatchAndRepeatedStreamCallsDoNotCorruptConstraintSetOrCheckpoint() {
+        planner.dispatchSequence = List.of("FoodAgent", "UserTravelTaskAgent", "FoodAgent", "UserTravelTaskAgent");
+        planner.setSubScript(List.of(
+                toolCall(),
+                toolCall(),
+                finish(use("c-0001", "APPLIED", "完成规划"))));
+
+        CompiledGraph graph = buildGraph();
+        Map<String, Object> init1 = buildInit("tr-stream-1");
+        Map<String, Object> init2 = buildInit("tr-stream-2");
+
+        var outputs1 = graph.stream(init1, RunnableConfig.builder().threadId("run-1").build())
+                .collectList()
+                .block();
+        planner.orchestratorCalls.set(0);
+        planner.subAgentCalls.set(0);
+        planner.dispatchSequence = List.of("FoodAgent", "UserTravelTaskAgent");
+        planner.setSubScript(List.of(
+                toolCall(),
+                finish(use("c-0001", "APPLIED", "第二轮完成规划"))));
+        var outputs2 = graph.stream(init2, RunnableConfig.builder().threadId("run-2").build())
+                .collectList()
+                .block();
+
+        assertThat(outputs1).isNotEmpty();
+        assertThat(outputs2).isNotEmpty();
+        // 第一轮 2 次 FoodAgent + 第二轮 1 次 FoodAgent = 3 次对账；2 次 UserTravelTaskAgent 均被轻态豁免
+        assertThat(counter("constraint.audit.total", "result", "pass")).isEqualTo(3.0);
+    }
+
     // ═══════════════════════════════════════════════════════════
     // 图装配：真拓扑 + 假模型层
     // ═══════════════════════════════════════════════════════════
 
     private Optional<OverAllState> runGraph() {
+        return buildGraph().invoke(buildInit(TRACE_ID), RunnableConfig.builder().threadId("single-" + TRACE_ID).build());
+    }
+
+    private CompiledGraph buildGraph() {
         AgentMetrics metrics = new AgentMetrics(registry);
 
         SubAgentGraphNode subNode = new SubAgentGraphNode();
@@ -220,7 +284,10 @@ class ConstraintGovernanceSmokeTest {
         ReflectionTestUtils.setField(subGraph, "maxLoopTimes", 5);
 
         FoodGraphAgent foodAgent = new FoodGraphAgent(subGraph);
-        Map<String, BaseTravelGraphAgent> agents = Map.of("FoodAgent", foodAgent);
+        UserTravelTaskAgent taskAgent = new UserTravelTaskAgent(subGraph);
+        Map<String, BaseTravelGraphAgent> agents = Map.of(
+                "FoodAgent", foodAgent,
+                taskAgent.name(), taskAgent);
 
         OrchestratorGraphNode orchNode = new OrchestratorGraphNode();
         ReflectionTestUtils.setField(orchNode, "plannerService", planner);
@@ -235,24 +302,26 @@ class ConstraintGovernanceSmokeTest {
 
         OrchestratorGraphEdge orchEdge = new OrchestratorGraphEdge();
         ReflectionTestUtils.setField(orchEdge, "subGraphAgentsMap", agents);
-        ReflectionTestUtils.setField(orchEdge, "maxLoopTimes", 5);
+        ReflectionTestUtils.setField(orchEdge, "maxLoopTimes", 8);
 
         OrchestratorGraph orchGraph = new OrchestratorGraph();
         ReflectionTestUtils.setField(orchGraph, "subGraphAgentsMap", agents);
         ReflectionTestUtils.setField(orchGraph, "orchestratorGraphEdge", orchEdge);
         ReflectionTestUtils.setField(orchGraph, "orchestratorGraphNode", orchNode);
-        ReflectionTestUtils.setField(orchGraph, "maxLoopTimes", 5);
+        ReflectionTestUtils.setField(orchGraph, "maxLoopTimes", 8);
 
-        CompiledGraph graph = orchGraph.buildGraph();
+        return orchGraph.buildGraph();
+    }
 
+    private static Map<String, Object> buildInit(String traceId) {
         Map<String, Object> init = new HashMap<>();
         init.put(GraphStateKey.USER_INPUT.getKey(), USER_INPUT);
         init.put(GraphStateKey.USER_ID.getKey(), USER_ID);
+        init.put(GraphStateKey.SESSION_ID.getKey(), SESSION_ID);
         init.put(GraphStateKey.CHAT_ID.getKey(), CHAT_ID);
         init.put(GraphStateKey.LOOP_TIMES.getKey(), 0);
-        init.put(GraphStateKey.TRACE_ID.getKey(), TRACE_ID);
-
-        return graph.invoke(init);
+        init.put(GraphStateKey.TRACE_ID.getKey(), traceId);
+        return init;
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -310,6 +379,7 @@ class ConstraintGovernanceSmokeTest {
         final AtomicReference<Boolean> capturedRequireReceipt = new AtomicReference<>(false);
         final List<String> capturedRejectHints = new ArrayList<>();
 
+        List<String> dispatchSequence = List.of("FoodAgent");
         private List<PlanDetailVO> subScript = List.of();
 
         void setSubScript(List<PlanDetailVO> subScript) {
@@ -319,13 +389,15 @@ class ConstraintGovernanceSmokeTest {
         @Override
         public PlanDetailVO doOrchestratorAgentPlan(PlannerContextVO context, String systemPrompt) {
             PlanDetailVO plan = new PlanDetailVO();
-            if (orchestratorCalls.getAndIncrement() == 0) {
-                plan.setThought("先让美食专家查餐厅");
+            int callIndex = orchestratorCalls.getAndIncrement();
+            if (callIndex < dispatchSequence.size()) {
+                plan.setThought("派发专家");
                 plan.setAction("SUB_AGENT_CALL");
-                plan.setSubAgentName("FoodAgent");
-                plan.setPlanDetail("找广州能避开海鲜的餐厅");
-                // 一步抽取：约束跟着这次计划一起返回
-                plan.setConstraints(firstDispatchDrafts());
+                plan.setSubAgentName(dispatchSequence.get(callIndex));
+                plan.setPlanDetail("执行子任务");
+                if (callIndex == 0) {
+                    plan.setConstraints(firstDispatchDrafts());
+                }
             } else {
                 plan.setAction("FINISH");
                 plan.setConclusion("已为你规划好广州行程");

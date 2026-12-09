@@ -1,26 +1,52 @@
 -- ============================================================
--- v5.4 llm_call_log 补齐会话与聊天记录关联字段（幂等脚本）
+-- v5.4 llm_call_log 补齐并统一三层身份字段（幂等脚本）
 --
--- 问题背景：
---   LlmCallLogRepository 的 INSERT 与 sumTokensByChatHistoryId()
---   依赖 session_id 与 chat_history_id，但本地数据库仅执行了
---   v5.2/01_user_chat_history.sql，未执行 02_alter_llm_call_log.sql。
---
--- 追溯链：session_id → user_chat_history.id → llm_call_log.chat_history_id
---   session_id      : 会话级调用归属
---   chat_history_id : 单轮执行明细与 token 汇总关联键
+-- 统一语义：
+--   user_id    : 登录用户（原 session_id 列存的用户身份迁移至此）
+--   session_id : 对话窗口 ID（默认回填 'session_001'）
+--   chat_id    : 本轮对话 ID（user_chat_history.id，原 chat_history_id 重命名至此）
 -- ============================================================
 
+DO $$
+BEGIN
+    -- 1. 旧列 chat_history_id → chat_id
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'llm_call_log' AND column_name = 'chat_history_id'
+    ) AND NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'llm_call_log' AND column_name = 'chat_id'
+    ) THEN
+        ALTER TABLE llm_call_log RENAME COLUMN chat_history_id TO chat_id;
+    END IF;
+
+    -- 2. 旧列 session_id（曾混存 userId）→ user_id，再补出真正的窗口列 session_id
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'llm_call_log' AND column_name = 'session_id'
+    ) AND NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'llm_call_log' AND column_name = 'user_id'
+    ) THEN
+        ALTER TABLE llm_call_log RENAME COLUMN session_id TO user_id;
+        ALTER TABLE llm_call_log ADD COLUMN session_id VARCHAR(64);
+        UPDATE llm_call_log SET session_id = 'session_001' WHERE session_id IS NULL AND user_id IS NOT NULL;
+    END IF;
+END $$;
+
+ALTER TABLE llm_call_log ADD COLUMN IF NOT EXISTS user_id VARCHAR(64);
 ALTER TABLE llm_call_log ADD COLUMN IF NOT EXISTS session_id VARCHAR(64);
-ALTER TABLE llm_call_log ADD COLUMN IF NOT EXISTS chat_history_id BIGINT;
+ALTER TABLE llm_call_log ADD COLUMN IF NOT EXISTS chat_id BIGINT;
 
-COMMENT ON COLUMN llm_call_log.session_id IS '会话ID（现阶段等同用户ID）';
-COMMENT ON COLUMN llm_call_log.chat_history_id IS '所属聊天记录ID（user_chat_history.id），用于按轮重放与 token 汇总';
+COMMENT ON COLUMN llm_call_log.user_id IS '归属用户 ID（user_account.id）';
+COMMENT ON COLUMN llm_call_log.session_id IS '所属对话窗口 ID（如 session_001）';
+COMMENT ON COLUMN llm_call_log.chat_id IS '所属聊天轮次 ID（user_chat_history.id），用于按轮重放与 token 汇总';
 
--- 按会话查调用链
-CREATE INDEX IF NOT EXISTS idx_llm_call_log_session
-    ON llm_call_log (session_id, created_at);
+DROP INDEX IF EXISTS idx_llm_call_log_session;
+DROP INDEX IF EXISTS idx_llm_call_log_chat_history;
 
--- 按某一轮查调用明细（重放与 token 汇总）
-CREATE INDEX IF NOT EXISTS idx_llm_call_log_chat_history
-    ON llm_call_log (chat_history_id, id);
+CREATE INDEX IF NOT EXISTS idx_llm_call_log_user_session
+    ON llm_call_log (user_id, session_id, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_llm_call_log_chat_id
+    ON llm_call_log (chat_id, id);

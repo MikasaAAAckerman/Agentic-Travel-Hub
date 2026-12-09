@@ -29,14 +29,19 @@ public class LlmCallLog {
     private String traceId;
 
     /**
-     * 会话ID（现阶段等同用户ID）
+     * 登录用户ID（user_account.id 十进制字符串）
+     */
+    private String userId;
+
+    /**
+     * 对话窗口ID（左栏会话线程，如 session_001）
      */
     private String sessionId;
 
     /**
-     * 所属聊天记录ID（user_chat_history.id），用于按轮重放执行明细
+     * 所属对话轮次ID（user_chat_history.id），用于按轮重放执行明细
      */
-    private Long chatHistoryId;
+    private Long chatId;
 
     /**
      * 调用类型：PLANNER / WORKER / ROUTER / MEMORY / EVAL

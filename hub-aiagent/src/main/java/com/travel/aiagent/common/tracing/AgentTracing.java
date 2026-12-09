@@ -1,31 +1,17 @@
 package com.travel.aiagent.common.tracing;
 
 import io.micrometer.tracing.Span;
-import io.micrometer.tracing.Tracer;
 import io.micrometer.tracing.TraceContext;
+import io.micrometer.tracing.Tracer;
 import lombok.Getter;
 import org.springframework.stereotype.Component;
 
-import java.util.concurrent.atomic.AtomicReference;
-
 /**
  * Agent 分布式追踪组件
- * <p>
- * 基于 Micrometer Tracing（桥接 OpenTelemetry），
- * 在关键调用点创建 Span，形成完整的调用链路。
- * <p>
- * Span 层级示例：
- * [Controller]
- *   └── [OrchestratorAgent]
- *         ├── [Planner] doOrchestratorAgentPlan
- *         ├── [WeatherGraphAgent]
- *         │     ├── [Planner] doSubAgentPlan
- *         │     └── [Worker] doWorkWithRagParallel
- *         │           └── [Tool] weatherQueryTool
- *         └── [FoodGraphAgent]
- *               ├── [Planner] doSubAgentPlan
- *               └── [Worker] doWorkWithRagParallel
- *                     └── [Tool] restaurantSearchTool
+ *
+ * <p>基于 Micrometer Tracing（桥接 OpenTelemetry）的 {@link Tracer#withSpan(Span)} 绑定线程上下文：
+ * 不再使用全局 {@code AtomicReference<Span>} 手动缓存父 Span（避免跨线程覆盖和结束后未清理导致的错挂父节点），
+ * 同时也让 Spring AI / PgVector / JDBC 等内置自动埋点能自动挂入当前活跃 Span 下面。
  */
 @Component
 @Getter
@@ -33,95 +19,74 @@ public class AgentTracing {
 
     private final Tracer tracer;
 
-    /** 当前活跃的 Span 引用（用于嵌套） */
-    private final AtomicReference<Span> currentSpan = new AtomicReference<>();
-
     public AgentTracing(Tracer tracer) {
         this.tracer = tracer;
     }
 
-    /**
-     * 创建 Agent 级别的 Span
-     */
+    /** 创建 Agent 级别 Span（调用方需配合 {@link #openScope(Span)} 使用 try-with-resources） */
     public Span createAgentSpan(String agentName) {
-        Span span = tracer.nextSpan()
+        return tracer.nextSpan()
                 .name("Agent." + agentName)
                 .tag("agent.name", agentName)
                 .tag("span.type", "agent")
                 .start();
-        currentSpan.set(span);
-        return span;
     }
 
-    /**
-     * 创建 Planner 级别的 Span
-     */
+    /** 创建 Planner 级别 Span（无归属 Agent 名称时的兼容入口） */
     public Span createPlannerSpan(String methodName) {
-        Span parent = currentSpan.get();
-        Span span;
-        if (parent != null) {
-            span = tracer.nextSpan(parent)
-                    .name("Planner." + methodName)
-                    .tag("planner.method", methodName)
-                    .tag("span.type", "planner")
-                    .start();
-        } else {
-            span = tracer.nextSpan()
-                    .name("Planner." + methodName)
-                    .tag("planner.method", methodName)
-                    .tag("span.type", "planner")
-                    .start();
-        }
-        return span;
+        return createPlannerSpan(methodName, null);
     }
 
-    /**
-     * 创建 Worker 级别的 Span
-     */
+    /** 创建 Planner 级别 Span，带上归属 Agent 名称以便 Jaeger 直观区分 */
+    public Span createPlannerSpan(String methodName, String ownerAgentName) {
+        String spanName = (ownerAgentName != null && !ownerAgentName.isBlank())
+                ? "Planner." + ownerAgentName + "." + methodName
+                : "Planner." + methodName;
+        Span span = tracer.nextSpan()
+                .name(spanName)
+                .tag("planner.method", methodName)
+                .tag("span.type", "planner");
+        if (ownerAgentName != null && !ownerAgentName.isBlank()) {
+            span.tag("agent.name", ownerAgentName);
+        }
+        return span.start();
+    }
+
+    /** 创建 Worker 级别 Span（无归属 Agent 名称时的兼容入口） */
     public Span createWorkerSpan(String methodName) {
-        Span parent = currentSpan.get();
-        Span span;
-        if (parent != null) {
-            span = tracer.nextSpan(parent)
-                    .name("Worker." + methodName)
-                    .tag("worker.method", methodName)
-                    .tag("span.type", "worker")
-                    .start();
-        } else {
-            span = tracer.nextSpan()
-                    .name("Worker." + methodName)
-                    .tag("worker.method", methodName)
-                    .tag("span.type", "worker")
-                    .start();
-        }
-        return span;
+        return createWorkerSpan(methodName, null);
     }
 
-    /**
-     * 创建工具调用级别的 Span
-     */
+    /** 创建 Worker 级别 Span，带上归属 Agent 名称以便 Jaeger 直观区分 */
+    public Span createWorkerSpan(String methodName, String ownerAgentName) {
+        String spanName = (ownerAgentName != null && !ownerAgentName.isBlank())
+                ? "Worker." + ownerAgentName + "." + methodName
+                : "Worker." + methodName;
+        Span span = tracer.nextSpan()
+                .name(spanName)
+                .tag("worker.method", methodName)
+                .tag("span.type", "worker");
+        if (ownerAgentName != null && !ownerAgentName.isBlank()) {
+            span.tag("agent.name", ownerAgentName);
+        }
+        return span.start();
+    }
+
+    /** 创建工具调用级别 Span */
     public Span createToolSpan(String toolName) {
-        Span parent = currentSpan.get();
-        Span span;
-        if (parent != null) {
-            span = tracer.nextSpan(parent)
-                    .name("Tool." + toolName)
-                    .tag("tool.name", toolName)
-                    .tag("span.type", "tool")
-                    .start();
-        } else {
-            span = tracer.nextSpan()
-                    .name("Tool." + toolName)
-                    .tag("tool.name", toolName)
-                    .tag("span.type", "tool")
-                    .start();
-        }
-        return span;
+        return tracer.nextSpan()
+                .name("Tool." + toolName)
+                .tag("tool.name", toolName)
+                .tag("span.type", "tool")
+                .start();
     }
 
-    /**
-     * 结束 Span 并记录结果
-     */
+    /** 将 Span 绑定到当前线程作用域；离开 try 块自动恢复父 Span */
+    public Tracer.SpanInScope openScope(Span span) {
+        return span != null ? tracer.withSpan(span) : () -> { };
+    }
+
+    /** 结束 Span 并记录结果 */
     public void endSpan(Span span, boolean success) {
         if (span != null) {
             span.tag("success", String.valueOf(success));
@@ -129,22 +94,20 @@ public class AgentTracing {
         }
     }
 
-    /**
-     * 结束 Span 并记录异常
-     */
+    /** 结束 Span 并记录异常 */
     public void endSpanWithError(Span span, Throwable t) {
         if (span != null) {
             span.tag("success", "false");
             span.tag("error.type", t.getClass().getSimpleName());
-            span.tag("error.message", t.getMessage() != null ? t.getMessage().substring(0, Math.min(100, t.getMessage().length())) : "unknown");
+            span.tag("error.message", t.getMessage() != null
+                    ? t.getMessage().substring(0, Math.min(100, t.getMessage().length()))
+                    : "unknown");
             span.error(t);
             span.end();
         }
     }
 
-    /**
-     * 获取当前 TraceId（用于日志关联）
-     */
+    /** 获取当前 TraceId（用于日志关联） */
     public String getCurrentTraceId() {
         Span span = tracer.currentSpan();
         if (span != null) {

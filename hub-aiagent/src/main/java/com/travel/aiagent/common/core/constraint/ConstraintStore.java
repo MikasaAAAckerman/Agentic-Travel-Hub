@@ -38,7 +38,7 @@ public class ConstraintStore {
 
     private final ConstraintNormalizer normalizer;
 
-    /** key = userId:chatId。P0 用进程内缓存，后续可换 Redis / DB */
+    /** key = userId:sessionId。P0 用进程内缓存，后续可换 Redis / DB */
     private final Map<String, ConstraintSet> cache = new ConcurrentHashMap<>();
 
     public ConstraintStore(ConstraintNormalizer normalizer) {
@@ -53,8 +53,8 @@ public class ConstraintStore {
      * @param userInput 本轮用户输入，用于 span 反查
      * @param drafts    Planner 输出的约束草稿（可为空）
      */
-    public ConstraintSet merge(String userId, String chatId, String userInput, List<ConstraintDraftVO> drafts) {
-        String key = key(userId, chatId);
+    public ConstraintSet merge(String userId, String sessionId, String userInput, List<ConstraintDraftVO> drafts) {
+        String key = key(userId, sessionId);
         ConstraintSet previous = cache.get(key);
 
         ConstraintSet result = normalizer.normalize(drafts, userInput, previous);
