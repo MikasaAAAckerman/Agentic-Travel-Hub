@@ -34,6 +34,8 @@
         <spring-mcp.version>1.1.3</spring-mcp.version>
         <spring-ai-pgvector.version>1.1.5</spring-ai-pgvector.version>
         <pdfbox.version>3.0.3</pdfbox.version>
+        <!-- 最新非 beta。2.1.0-beta* 不进探针。harness 与 core 同版本。 -->
+        <agentscope.version>2.0.5</agentscope.version>
     </properties>
 
     <dependencies>
@@ -118,6 +120,23 @@
                 <scope>compile</scope>
             </dependency>
 
+            <!-- ======================== AgentScope（Phase 1a 探针，版本集中管理） ======================== -->
+            <dependency>
+                <groupId>io.agentscope</groupId>
+                <artifactId>agentscope-core</artifactId>
+                <version>${agentscope.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.agentscope</groupId>
+                <artifactId>agentscope-extensions-model-openai</artifactId>
+                <version>${agentscope.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.agentscope</groupId>
+                <artifactId>agentscope-harness</artifactId>
+                <version>${agentscope.version}</version>
+            </dependency>
+
             <!-- ======================== PDF 文档解析 ======================== -->
             <!-- PDFBox：PDF 文本抽取（带坐标，供 bbox 高亮）+ 页面渲染成图（多模态向量化） -->
             <dependency>
@@ -179,6 +198,7 @@
                     <source>21</source>
                     <target>21</target>
                     <encoding>UTF-8</encoding>
+                    <parameters>true</parameters>
                 </configuration>
             </plugin>
             <plugin>

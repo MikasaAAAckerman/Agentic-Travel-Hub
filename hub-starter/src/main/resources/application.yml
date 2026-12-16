@@ -13,6 +13,8 @@ spring:
     active: dev
   application:
     name: agentic-travel-hub
+  jackson:
+    time-zone: Asia/Shanghai
 
   # 文件上传（PDF 入库）：Spring Boot 默认仅 1MB，PDF 必须调大
   servlet:

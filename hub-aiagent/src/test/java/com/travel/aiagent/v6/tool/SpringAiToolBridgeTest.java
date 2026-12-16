@@ -1,0 +1,105 @@
+package com.travel.aiagent.v6.tool;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.travel.aiagent.common.core.rag.PdfRagChannel;
+import io.agentscope.core.message.ContentBlock;
+import io.agentscope.core.message.TextBlock;
+import io.agentscope.core.message.ToolResultBlock;
+import io.agentscope.core.message.ToolResultState;
+import io.agentscope.core.tool.AgentTool;
+import io.agentscope.core.tool.ToolCallParam;
+import io.agentscope.core.tool.Toolkit;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.ai.document.Document;
+import org.springframework.ai.tool.annotation.Tool;
+import org.springframework.ai.tool.annotation.ToolParam;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+@DisplayName("单测：SpringAiToolBridge 与 TravelRagTool 适配")
+class SpringAiToolBridgeTest {
+
+    static class SampleSpringAiToolBean {
+
+        @Tool(name = "sampleSearchTool", description = "测试带多种参数类型的 Spring AI 工具")
+        public String sampleSearchTool(
+                @ToolParam(description = "城市名") String city,
+                @ToolParam(description = "天数") int days,
+                @ToolParam(description = "最低评分", required = false) Double minScore,
+                @ToolParam(description = "标签列表", required = false) List<String> tags) {
+            return city + "|" + days + "|" + minScore + "|" + tags;
+        }
+
+        @Tool(name = "ignoredOtherTool", description = "被白名单过滤的工具")
+        public String ignoredOtherTool() {
+            return "ignored";
+        }
+    }
+
+    @Test
+    @DisplayName("SpringAiToolBridge 解析 Spring AI @Tool 参数、过滤白名单并正确转换执行")
+    void bridgesSpringAiToolMethodsWithWhitelistAndTypeConversion() {
+        SpringAiToolBridge bridge = new SpringAiToolBridge(new ObjectMapper());
+        Toolkit toolkit = new Toolkit();
+        bridge.registerBean(toolkit, new SampleSpringAiToolBean(), Set.of("sampleSearchTool"));
+
+        assertThat(toolkit.getToolNames()).containsExactly("sampleSearchTool");
+        AgentTool tool = toolkit.getTool("sampleSearchTool");
+        assertThat(tool.getDescription()).contains("Spring AI 工具");
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> props = (Map<String, Object>) tool.getParameters().get("properties");
+        assertThat(props).containsKeys("city", "days", "minScore", "tags");
+
+        ToolResultBlock result = tool.callAsync(ToolCallParam.builder()
+                .input(Map.of(
+                        "city", "京都",
+                        "days", "3",
+                        "minScore", 4.5,
+                        "tags", List.of("赏樱", "抹茶")))
+                .build()).block();
+
+        assertThat(result).isNotNull();
+        assertThat(result.getState()).isNotEqualTo(ToolResultState.ERROR);
+        assertThat(textOf(result)).isEqualTo("京都|3|4.5|[赏樱, 抹茶]");
+    }
+
+    @Test
+    @DisplayName("TravelRagTool 正常返回页码溯源片段，底层异常或未启用时 fail-open 降级提示")
+    void travelRagToolReturnsFormattedDocsAndFailsOpen() {
+        PdfRagChannel channel = mock(PdfRagChannel.class);
+        when(channel.retrieve("京都交通", 5)).thenReturn(List.of(
+                Document.builder()
+                        .text("建议使用 ICOCA 卡乘坐京都市营地铁。")
+                        .metadata(Map.of("docName", "日本攻略.pdf", "page", 12))
+                        .build()));
+
+        TravelRagTool ragTool = new TravelRagTool(channel);
+        String hit = ragTool.searchTravelKnowledge("京都交通");
+        assertThat(hit).contains("[日本攻略.pdf p.12]").contains("ICOCA");
+
+        when(channel.retrieve("异常查询", 5)).thenThrow(new RuntimeException("ES offline"));
+        String degraded = ragTool.searchTravelKnowledge("异常查询");
+        assertThat(degraded).contains("暂不可用").contains("联网搜索");
+
+        TravelRagTool disabledRag = new TravelRagTool((PdfRagChannel) null);
+        assertThat(disabledRag.searchTravelKnowledge("任意")).contains("未启用");
+    }
+
+    private static String textOf(ToolResultBlock block) {
+        StringBuilder sb = new StringBuilder();
+        for (ContentBlock content : block.getOutput()) {
+            if (content instanceof TextBlock tb) {
+                sb.append(tb.getText());
+            }
+        }
+        return sb.toString();
+    }
+}

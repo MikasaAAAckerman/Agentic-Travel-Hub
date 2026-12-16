@@ -1,5 +1,5 @@
 package com.travel.starter.controller;
-
+// 爱你哦 
 import com.travel.aiagent.auth.UserContext;
 import com.travel.aiagent.common.memory.ShortTermMemory;
 import com.travel.aiagent.common.router.IntentRecognitionRouter;
@@ -10,6 +10,7 @@ import com.travel.aiagent.v0.DualCoreReactEngine;
 import com.travel.aiagent.v1.GraphReactEngine;
 import com.travel.aiagent.v2.OrchestratorAgent;
 import com.travel.aiagent.v3.OrchestratorGraphAgent;
+import com.travel.aiagent.v6.HarnessTravelEngine;
 import com.travel.starter.vo.ServiceResponse;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
@@ -51,6 +52,9 @@ public class TravelAgentController {
 
     @Resource
     private OrchestratorGraphAgent v3Engine;
+
+    @Resource
+    private HarnessTravelEngine v6Engine;
 
     // ─── 共享组件 ───
     @Resource
@@ -219,6 +223,42 @@ public class TravelAgentController {
         // 注册进行中会话：traceId → (Disposable + sink)，供「停止」接口定位中断
         agentSessionRegistry.register(traceId, disposable, sink);
         log.info("[V3] 会话已注册，可停止 | traceId={}", traceId);
+
+        return sink.asFlux();
+    }
+
+    // ═══════════════════════════════════════
+    // v6：AgentScope HarnessAgent（原生流式 + Hook 观测）
+    // ═══════════════════════════════════════
+
+    @GetMapping(value = "/chat/stream/v6", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public Flux<String> chatStreamV6(
+            @RequestParam("prompt") String prompt,
+            @RequestParam(value = "sessionId", defaultValue = "session_001") String sessionId,
+            @RequestParam(value = "traceId", required = false) String traceId) {
+        final String userId = UserContext.require().sessionKey();
+        final String streamTraceId = (traceId == null || traceId.isBlank())
+                ? "tr-" + userId + "-" + System.currentTimeMillis()
+                : traceId.trim();
+
+        log.info("[V6] 收到请求 | userId={} | sessionId={} | traceId={}", userId, sessionId, streamTraceId);
+
+        Sinks.Many<String> sink = Sinks.many().unicast().onBackpressureBuffer();
+        sink.tryEmitNext("✨ [V6 · AgentScope Harness] 收到任务，红豆调度规划引擎中喵！\n\n");
+
+        Disposable disposable = v6Engine.executeStream(prompt, userId, sessionId, streamTraceId)
+                .doOnNext(sink::tryEmitNext)
+                .doOnComplete(sink::tryEmitComplete)
+                .doOnError(e -> {
+                    log.error("[V6] 接口异常 | traceId={}", streamTraceId, e);
+                    sink.tryEmitNext("系统爆炸了！" + e.getMessage());
+                    sink.tryEmitComplete();
+                })
+                .subscribeOn(Schedulers.boundedElastic())
+                .subscribe();
+
+        agentSessionRegistry.register(streamTraceId, disposable, sink);
+        log.info("[V6] 会话已注册，可停止 | traceId={}", streamTraceId);
 
         return sink.asFlux();
     }

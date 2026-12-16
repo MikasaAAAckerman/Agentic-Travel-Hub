@@ -1,0 +1,187 @@
+package com.travel.aiagent.v6.tool;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.travel.aiagent.task.TravelTaskReadExecutor;
+import com.travel.aiagent.task.TravelTaskRepository;
+import io.agentscope.core.agent.RuntimeContext;
+import io.agentscope.core.tool.Tool;
+import io.agentscope.core.tool.ToolParam;
+import org.springframework.stereotype.Component;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * AgentScope {@code @Tool} adapter over {@link TravelTaskReadExecutor} and
+ * {@link TravelTaskRepository}. Identity and session boundaries are resolved
+ * strictly from {@link RuntimeContext} rather than {@code ThreadLocal}.
+ */
+@Component
+public class TravelTaskToolAdapter {
+
+    private final TravelTaskReadExecutor readExecutor;
+    private final TravelTaskRepository repository;
+    private final ObjectMapper objectMapper;
+
+    public TravelTaskToolAdapter(TravelTaskReadExecutor readExecutor,
+                                 TravelTaskRepository repository,
+                                 ObjectMapper objectMapper) {
+        this.readExecutor = readExecutor;
+        this.repository = repository;
+        this.objectMapper = objectMapper;
+    }
+
+    @Tool(
+            name = "queryTravelTasks",
+            description = "查询当前用户、当前对话窗口的行程清单。只允许一条 SELECT，且只能查视图 v_travel_task_detail_safe（列：id, chat_id, seq, destination, planned_date, status, detail_text, created_at, updated_at）。不要自己写 user_id 或 session_id 条件，服务端会强制加上。不要 SELECT *。"
+    )
+    public String queryTravelTasks(
+            @ToolParam(name = "sql", description = "一条 PostgreSQL SELECT，查询 v_travel_task_detail_safe") String sql,
+            RuntimeContext runtimeContext) {
+        TravelRunScope scope = TravelRunScope.fromRuntimeContext(runtimeContext);
+        try {
+            return readExecutor.query(sql, scope.userId(), scope.sessionId());
+        } catch (RuntimeException exception) {
+            return "查询被拒绝：" + exception.getMessage();
+        }
+    }
+
+    @Tool(
+            name = "replacePendingTasks",
+            description = "用定稿清单替换当前窗口全部 PENDING 草案，并关联本轮 chat_id。不改 ACCEPTED、REJECTED、VISITED。details 可以是空数组。"
+    )
+    public String replacePendingTasks(
+            @ToolParam(name = "tasksJson", description = "JSON 数组，元素含 destination、plannedDate、details:[{poiName,detailSummary,rawSource}]") String tasksJson,
+            RuntimeContext runtimeContext) {
+        TravelRunScope scope = TravelRunScope.fromRuntimeContext(runtimeContext);
+        try {
+            List<Map<String, Object>> raw = objectMapper.readValue(tasksJson, new TypeReference<>() {
+            });
+            List<TravelTaskRepository.TaskDraft> drafts = new ArrayList<>();
+            for (Map<String, Object> item : raw) {
+                String destination = trimToNull(item.get("destination"));
+                if (destination == null) {
+                    return "替换失败：每一项都要有 destination";
+                }
+                drafts.add(new TravelTaskRepository.TaskDraft(
+                        destination,
+                        trimToNull(item.get("plannedDate")),
+                        detailsOf(item.get("details"))));
+            }
+            int count = repository.replacePending(
+                    scope.userId(),
+                    scope.sessionId(),
+                    scope.chatId(),
+                    scope.traceId(),
+                    drafts);
+            return "已替换当前窗口的待接受草案，共 " + count + " 条。已接受、已拒绝、已去过的记录没有改动。";
+        } catch (Exception exception) {
+            return "替换失败：" + exception.getMessage();
+        }
+    }
+
+    @Tool(
+            name = "updateTravelTaskStatus",
+            description = "修改当前窗口一条行程的状态。status 只能是 PENDING、ACCEPTED、REJECTED、VISITED。taskId 和 destination 至少给一个。同名多条时不要猜，把候选交给用户确认。"
+    )
+    public String updateTravelTaskStatus(
+            @ToolParam(name = "taskId", required = false, description = "行程 id，不知道就传空字符串") String taskId,
+            @ToolParam(name = "destination", required = false, description = "地点名，不知道 id 时用它") String destination,
+            @ToolParam(name = "status", description = "PENDING、ACCEPTED、REJECTED 或 VISITED") String status,
+            RuntimeContext runtimeContext) {
+        TravelRunScope scope = TravelRunScope.fromRuntimeContext(runtimeContext);
+        Long parsedId = parseId(taskId);
+        String cleanDestination = blankToNull(destination);
+        if (parsedId == null && cleanDestination == null) {
+            return "改状态失败：要给 taskId 或地点名";
+        }
+        TravelTaskRepository.StatusChange change = repository.changeStatus(
+                scope.userId(),
+                scope.sessionId(),
+                parsedId,
+                cleanDestination,
+                status == null ? "" : status.trim());
+        return describe(change);
+    }
+
+    @Tool(
+            name = "deleteTravelTask",
+            description = "删除当前窗口一条行程及其子项。taskId 和 destination 至少给一个。同名多条时不要猜。"
+    )
+    public String deleteTravelTask(
+            @ToolParam(name = "taskId", required = false, description = "行程 id，不知道就传空字符串") String taskId,
+            @ToolParam(name = "destination", required = false, description = "地点名") String destination,
+            RuntimeContext runtimeContext) {
+        TravelRunScope scope = TravelRunScope.fromRuntimeContext(runtimeContext);
+        Long parsedId = parseId(taskId);
+        String cleanDestination = blankToNull(destination);
+        if (parsedId == null && cleanDestination == null) {
+            return "删除失败：要给 taskId 或地点名";
+        }
+        TravelTaskRepository.StatusChange change = repository.delete(
+                scope.userId(),
+                scope.sessionId(),
+                parsedId,
+                cleanDestination);
+        return describe(change);
+    }
+
+    private List<TravelTaskRepository.DetailDraft> detailsOf(Object raw) {
+        if (!(raw instanceof List<?> list)) {
+            return List.of();
+        }
+        List<TravelTaskRepository.DetailDraft> details = new ArrayList<>();
+        for (Object item : list) {
+            if (item instanceof Map<?, ?> map) {
+                String poiName = trimToNull(map.get("poiName"));
+                if (poiName == null) {
+                    continue;
+                }
+                details.add(new TravelTaskRepository.DetailDraft(
+                        poiName,
+                        trimToNull(map.get("detailSummary")),
+                        trimToNull(map.get("rawSource"))));
+            }
+        }
+        return details;
+    }
+
+    private static String describe(TravelTaskRepository.StatusChange change) {
+        if (!change.needsClarify()) {
+            return change.message();
+        }
+        StringBuilder text = new StringBuilder("需要用户确认，匹配到多条：");
+        for (TravelTaskRepository.TravelTaskRow row : change.candidates()) {
+            text.append("\n- id=").append(row.id())
+                    .append("，地点=").append(row.destination())
+                    .append("，状态=").append(row.status());
+        }
+        return text.toString();
+    }
+
+    private static Long parseId(String taskId) {
+        if (taskId == null || taskId.isBlank()) {
+            return null;
+        }
+        try {
+            long parsed = Long.parseLong(taskId.trim());
+            return parsed > 0 ? parsed : null;
+        } catch (NumberFormatException exception) {
+            return null;
+        }
+    }
+
+    private static String trimToNull(Object value) {
+        if (value == null) {
+            return null;
+        }
+        String text = value.toString().trim();
+        return text.isEmpty() ? null : text;
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+}
