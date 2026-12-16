@@ -1,5 +1,6 @@
 package com.travel.aiagent.v6.hook;
 
+import com.alibaba.fastjson2.JSON;
 import com.travel.aiagent.common.metrics.AgentMetrics;
 import com.travel.aiagent.v6.tool.TravelRunScope;
 import io.agentscope.core.agent.RuntimeContext;
@@ -40,7 +41,9 @@ import java.util.function.Predicate;
 @Slf4j
 public class ObservabilityHook implements Hook {
 
-    /** Key used by AgentScope {@code AgentBase} to store {@link RuntimeContext} in Reactor Context. */
+    /**
+     * Key used by AgentScope {@code AgentBase} to store {@link RuntimeContext} in Reactor Context.
+     */
     static final String RUNTIME_CONTEXT_KEY = "io.agentscope.core.agent.AgentBase.runtimeContext";
 
     private static final String ROOT_AGENT_NAME = "travel-harness-v6";
@@ -114,6 +117,7 @@ public class ObservabilityHook implements Hook {
 
     @SuppressWarnings("deprecation")
     private void handleEvent(HookEvent event, ObservabilityRunState state) {
+        log.info(" 进入handleEvent事件，event为：{} ，state为：{} ", JSON.toJSONString(event), JSON.toJSONString(state));
         switch (event) {
             case PreCallEvent preCall -> onPreCall(preCall, state);
             case PreReasoningEvent preReasoning -> onPreReasoning(preReasoning, state);
@@ -132,8 +136,9 @@ public class ObservabilityHook implements Hook {
         String agentName = agentName(event);
         TravelRunScope scope = state.scope();
         if (!isRootAgent(agentName)) {
-            Span parent = state.rootSpan();
-            Span subagentSpan = (parent != null ? tracer.nextSpan(parent) : tracer.nextSpan())
+            Span spawnParent = state.pollPendingDispatchSpan(agentName);
+            Span parent = spawnParent != null ? spawnParent : state.rootSpan();
+            Span subagentSpan = nextChildSpan(parent)
                     .name("Subagent." + agentName)
                     .tag("subagent.name", agentName)
                     .tag("trace.id", safe(scope.traceId()))
@@ -174,9 +179,24 @@ public class ObservabilityHook implements Hook {
     private void onPreReasoning(PreReasoningEvent event, ObservabilityRunState state) {
         String agentName = agentName(event);
         if (!isRootAgent(agentName)) {
-            state.setReasoningStartNanos(System.nanoTime());
-            log.debug("[V6-Hook] Subagent PreReasoning | subagent={} | traceId={} | model={}",
-                    agentName, state.scope().traceId(), event.getModelName());
+            ObservabilityRunState.SubagentRun sub = state.getSubagentRun(agentInstanceKey(event));
+            int round = sub != null ? sub.nextReasoningRound() : 1;
+            if (sub != null) {
+                sub.setReasoningStartNanos(System.nanoTime());
+                Span parent = sub.span() != null ? sub.span() : state.rootSpan();
+                Span reasoningSpan = nextChildSpan(parent)
+                        .name("Reasoning." + agentName + "#" + round)
+                        .tag("agent.name", agentName)
+                        .tag("subagent.name", agentName)
+                        .tag("reasoning.round", String.valueOf(round))
+                        .tag("model.name", safe(event.getModelName()))
+                        .tag("trace.id", safe(state.scope().traceId()));
+                sub.setActiveReasoningSpan(reasoningSpan.start());
+            } else {
+                state.setReasoningStartNanos(System.nanoTime());
+            }
+            log.debug("[V6-Hook] Subagent PreReasoning | subagent={} | round={} | traceId={} | model={}",
+                    agentName, round, state.scope().traceId(), event.getModelName());
             return;
         }
 
@@ -184,8 +204,7 @@ public class ObservabilityHook implements Hook {
         state.setReasoningStartNanos(System.nanoTime());
         state.resetRoundDispatch();
 
-        Span parent = state.rootSpan();
-        Span reasoningSpan = (parent != null ? tracer.nextSpan(parent) : tracer.nextSpan())
+        Span reasoningSpan = nextChildSpan(state.rootSpan())
                 .name("Reasoning." + agentName + "#" + round)
                 .tag("agent.name", agentName)
                 .tag("reasoning.round", String.valueOf(round))
@@ -203,7 +222,10 @@ public class ObservabilityHook implements Hook {
     @SuppressWarnings("deprecation")
     private void onPostReasoning(PostReasoningEvent event, ObservabilityRunState state) {
         String agentName = agentName(event);
-        long durationMs = elapsedMs(state.reasoningStartNanos());
+        boolean isRoot = isRootAgent(agentName);
+        ObservabilityRunState.SubagentRun sub = isRoot ? null : state.getSubagentRun(agentInstanceKey(event));
+        long startNanos = sub != null ? sub.reasoningStartNanos() : state.reasoningStartNanos();
+        long durationMs = elapsedMs(startNanos);
         if (agentMetrics != null) {
             agentMetrics.recordPlannerCall(durationMs);
         }
@@ -214,19 +236,19 @@ public class ObservabilityHook implements Hook {
             state.addTokenUsage(usage.getInputTokens(), usage.getOutputTokens());
         }
 
-        if (isRootAgent(agentName)) {
-            Span reasoningSpan = state.takeActiveReasoningSpan();
-            if (reasoningSpan != null) {
-                if (usage != null) {
-                    reasoningSpan.tag("gen_ai.usage.input_tokens", String.valueOf(usage.getInputTokens()));
-                    reasoningSpan.tag("gen_ai.usage.output_tokens", String.valueOf(usage.getOutputTokens()));
-                }
-                reasoningSpan.tag("success", "true");
-                reasoningSpan.end();
+        Span reasoningSpan = isRoot
+                ? state.takeActiveReasoningSpan()
+                : (sub != null ? sub.takeActiveReasoningSpan() : null);
+        if (reasoningSpan != null) {
+            if (usage != null) {
+                reasoningSpan.tag("gen_ai.usage.input_tokens", String.valueOf(usage.getInputTokens()));
+                reasoningSpan.tag("gen_ai.usage.output_tokens", String.valueOf(usage.getOutputTokens()));
             }
-            if (reasoningMsg != null && reasoningMsg.hasContentBlocks(ToolUseBlock.class)) {
-                state.clearPreamble();
-            }
+            reasoningSpan.tag("success", "true");
+            reasoningSpan.end();
+        }
+        if (isRoot && reasoningMsg != null && reasoningMsg.hasContentBlocks(ToolUseBlock.class)) {
+            state.clearPreamble();
         }
 
         if (isCancelled(state)) {
@@ -244,24 +266,41 @@ public class ObservabilityHook implements Hook {
 
         boolean isRoot = isRootAgent(agentName);
         boolean isOrchestratorControl = isRoot && ORCHESTRATOR_CONTROL_TOOLS.contains(toolName);
-        String runId = isRoot ? "root" : state.resolveSubagentRunId(agentInstanceKey(event));
+        ObservabilityRunState.SubagentRun sub = isRoot ? null : state.getSubagentRun(agentInstanceKey(event));
+        String runId = sub != null ? sub.runId() : "root";
 
-        Span parent = state.rootSpan();
-        Span toolSpan = (parent != null ? tracer.nextSpan(parent) : tracer.nextSpan())
-                .name("Tool." + toolName)
+        String dispatchTarget = null;
+        if (isOrchestratorControl && ORCHESTRATOR_DISPATCH_TOOLS.contains(toolName) && input != null) {
+            Object rawTarget = input.get("agent_id");
+            if (rawTarget != null && !String.valueOf(rawTarget).isBlank()) {
+                dispatchTarget = String.valueOf(rawTarget).trim();
+            }
+        }
+
+        Span parent = (sub != null && sub.span() != null) ? sub.span() : state.rootSpan();
+        String spanName = dispatchTarget != null ? "Tool." + toolName + ":" + dispatchTarget : "Tool." + toolName;
+        Span toolSpanBuilder = nextChildSpan(parent)
+                .name(spanName)
                 .tag("tool.name", toolName)
                 .tag("tool.call_id", callId)
                 .tag("agent.name", agentName)
                 .tag("trace.id", safe(state.scope().traceId()));
-        state.putToolCall(callId, toolSpan.start(), System.nanoTime(), runId, isOrchestratorControl);
+        if (sub != null) {
+            toolSpanBuilder.tag("subagent.name", sub.agentName());
+        }
+        if (dispatchTarget != null) {
+            toolSpanBuilder.tag("subagent.target", dispatchTarget);
+        }
+        Span startedToolSpan = toolSpanBuilder.start();
+        if (dispatchTarget != null) {
+            state.pushPendingDispatchSpan(dispatchTarget, startedToolSpan);
+        }
+        state.putToolCall(callId, startedToolSpan, System.nanoTime(), runId, isOrchestratorControl, dispatchTarget);
 
         if (isOrchestratorControl) {
-            if (ORCHESTRATOR_DISPATCH_TOOLS.contains(toolName)) {
-                Object targetAgent = input != null ? input.get("agent_id") : null;
-                if (targetAgent != null && !String.valueOf(targetAgent).isBlank()) {
-                    List<String> batch = state.recordDispatchedAgent(String.valueOf(targetAgent));
-                    state.emitEvent(V6ProgressEvent.dispatch(Math.max(1, state.reasoningRounds()), batch));
-                }
+            if (dispatchTarget != null) {
+                List<String> batch = state.recordDispatchedAgent(dispatchTarget);
+                state.emitEvent(V6ProgressEvent.dispatch(Math.max(1, state.reasoningRounds()), batch));
             }
             log.info("[V6-Hook] Orchestrator Control PreActing | traceId={} | tool={} | input={}",
                     state.scope().traceId(), toolName, input);
@@ -306,6 +345,9 @@ public class ObservabilityHook implements Hook {
         }
 
         Span toolSpan = activeCall != null ? activeCall.span() : null;
+        if (activeCall != null && activeCall.dispatchTarget() != null && toolSpan != null) {
+            state.removePendingDispatchSpan(activeCall.dispatchTarget(), toolSpan);
+        }
         if (toolSpan != null) {
             toolSpan.tag("success", String.valueOf(success));
             if (result != null && result.getState() != null) {
@@ -332,13 +374,22 @@ public class ObservabilityHook implements Hook {
             ObservabilityRunState.SubagentRun sub = state.finishSubagentRun(agentInstanceKey(event));
             long durationMs = sub != null ? elapsedMs(sub.startNanos()) : 0L;
             String runId = sub != null ? sub.runId() : "sub-unknown";
-            if (sub != null && sub.span() != null) {
-                sub.span().tag("success", "true");
-                sub.span().end();
+            int subRounds = sub != null ? sub.reasoningRounds() : 0;
+            if (sub != null) {
+                Span danglingReasoning = sub.takeActiveReasoningSpan();
+                if (danglingReasoning != null) {
+                    danglingReasoning.tag("success", "true");
+                    danglingReasoning.end();
+                }
+                if (sub.span() != null) {
+                    sub.span().tag("reasoning.rounds", String.valueOf(subRounds));
+                    sub.span().tag("success", "true");
+                    sub.span().end();
+                }
             }
             state.emitEvent(V6ProgressEvent.subagentDone(runId, agentName, true, durationMs));
-            log.info("[V6-Hook] Subagent PostCall | subagent={} | runId={} | traceId={} | durationMs={}",
-                    agentName, runId, state.scope().traceId(), durationMs);
+            log.info("[V6-Hook] Subagent PostCall | subagent={} | runId={} | rounds={} | traceId={} | durationMs={}",
+                    agentName, runId, subRounds, state.scope().traceId(), durationMs);
             return;
         }
 
@@ -385,17 +436,29 @@ public class ObservabilityHook implements Hook {
             ObservabilityRunState.SubagentRun sub = state.finishSubagentRun(agentInstanceKey(event));
             long durationMs = sub != null ? elapsedMs(sub.startNanos()) : 0L;
             String runId = sub != null ? sub.runId() : "sub-unknown";
-            if (sub != null && sub.span() != null) {
-                if (error != null) {
-                    sub.span().error(error);
-                    sub.span().tag("error.type", error.getClass().getSimpleName());
+            int subRounds = sub != null ? sub.reasoningRounds() : 0;
+            if (sub != null) {
+                Span danglingReasoning = sub.takeActiveReasoningSpan();
+                if (danglingReasoning != null) {
+                    if (error != null) {
+                        danglingReasoning.error(error);
+                    }
+                    danglingReasoning.tag("success", "false");
+                    danglingReasoning.end();
                 }
-                sub.span().tag("success", "false");
-                sub.span().end();
+                if (sub.span() != null) {
+                    if (error != null) {
+                        sub.span().error(error);
+                        sub.span().tag("error.type", error.getClass().getSimpleName());
+                    }
+                    sub.span().tag("reasoning.rounds", String.valueOf(subRounds));
+                    sub.span().tag("success", "false");
+                    sub.span().end();
+                }
             }
             state.emitEvent(V6ProgressEvent.subagentDone(runId, agentName, false, durationMs));
-            log.error("[V6-Hook] Subagent Error | subagent={} | runId={} | traceId={} | durationMs={}",
-                    agentName, runId, state.scope().traceId(), durationMs, error);
+            log.error("[V6-Hook] Subagent Error | subagent={} | runId={} | rounds={} | traceId={} | durationMs={}",
+                    agentName, runId, subRounds, state.scope().traceId(), durationMs, error);
             return;
         }
 
@@ -436,6 +499,10 @@ public class ObservabilityHook implements Hook {
         return cancellationChecker != null
                 && state.scope().traceId() != null
                 && cancellationChecker.test(state.scope().traceId());
+    }
+
+    private Span nextChildSpan(Span parent) {
+        return parent != null ? tracer.nextSpan(parent) : tracer.nextSpan();
     }
 
     private static String extractTaskSummary(List<Msg> inputMessages) {

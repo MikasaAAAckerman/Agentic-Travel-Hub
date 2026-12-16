@@ -3,7 +3,9 @@ package com.travel.aiagent.v6.hook;
 import com.travel.aiagent.v6.tool.TravelRunScope;
 import io.micrometer.tracing.Span;
 
+import java.util.ArrayDeque;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -39,12 +41,71 @@ public final class ObservabilityRunState {
     private final AtomicLong subagentRunSeq = new AtomicLong(0L);
     private final ConcurrentHashMap<String, SubagentRun> activeSubagentRuns = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ActiveToolCall> activeToolCalls = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Deque<Span>> pendingDispatchSpans = new ConcurrentHashMap<>();
     private final Set<String> dispatchedAgentsInRound = Collections.synchronizedSet(new LinkedHashSet<>());
 
-    record SubagentRun(String runId, String agentName, Span span, long startNanos) {
+    static final class SubagentRun {
+        private final String runId;
+        private final String agentName;
+        private final Span span;
+        private final long startNanos;
+        private final AtomicInteger reasoningRounds = new AtomicInteger(0);
+        private final AtomicLong reasoningStartNanos = new AtomicLong(0L);
+        private final AtomicReference<Span> activeReasoningSpan = new AtomicReference<>();
+
+        SubagentRun(String runId, String agentName, Span span, long startNanos) {
+            this.runId = runId;
+            this.agentName = agentName;
+            this.span = span;
+            this.startNanos = startNanos;
+        }
+
+        String runId() {
+            return runId;
+        }
+
+        String agentName() {
+            return agentName;
+        }
+
+        Span span() {
+            return span;
+        }
+
+        long startNanos() {
+            return startNanos;
+        }
+
+        int nextReasoningRound() {
+            return reasoningRounds.incrementAndGet();
+        }
+
+        int reasoningRounds() {
+            return reasoningRounds.get();
+        }
+
+        void setReasoningStartNanos(long nanos) {
+            reasoningStartNanos.set(nanos);
+        }
+
+        long reasoningStartNanos() {
+            return reasoningStartNanos.get();
+        }
+
+        void setActiveReasoningSpan(Span reasoningSpan) {
+            activeReasoningSpan.set(reasoningSpan);
+        }
+
+        Span takeActiveReasoningSpan() {
+            return activeReasoningSpan.getAndSet(null);
+        }
     }
 
-    record ActiveToolCall(Span span, long startNanos, String subagentRunId, boolean orchestratorControlTool) {
+    record ActiveToolCall(Span span,
+                          long startNanos,
+                          String subagentRunId,
+                          boolean orchestratorControlTool,
+                          String dispatchTarget) {
     }
 
     public ObservabilityRunState(TravelRunScope scope, Consumer<String> progressSink) {
@@ -181,6 +242,42 @@ public final class ObservabilityRunState {
         return activeReasoningSpan.getAndSet(null);
     }
 
+    void pushPendingDispatchSpan(String targetAgentId, Span spawnSpan) {
+        if (targetAgentId == null || targetAgentId.isBlank() || spawnSpan == null) {
+            return;
+        }
+        Deque<Span> queue = pendingDispatchSpans.computeIfAbsent(targetAgentId.trim(), k -> new ArrayDeque<>());
+        synchronized (queue) {
+            queue.addLast(spawnSpan);
+        }
+    }
+
+    Span pollPendingDispatchSpan(String agentName) {
+        if (agentName == null || agentName.isBlank()) {
+            return null;
+        }
+        Deque<Span> queue = pendingDispatchSpans.get(agentName.trim());
+        if (queue == null) {
+            return null;
+        }
+        synchronized (queue) {
+            return queue.pollFirst();
+        }
+    }
+
+    void removePendingDispatchSpan(String targetAgentId, Span spawnSpan) {
+        if (targetAgentId == null || targetAgentId.isBlank() || spawnSpan == null) {
+            return;
+        }
+        Deque<Span> queue = pendingDispatchSpans.get(targetAgentId.trim());
+        if (queue == null) {
+            return;
+        }
+        synchronized (queue) {
+            queue.removeFirstOccurrence(spawnSpan);
+        }
+    }
+
     String startSubagentRun(String agentInstanceKey, String agentName, Span span, long startNanos) {
         subagentActivity.set(true);
         String runId = "sub-" + subagentRunSeq.incrementAndGet();
@@ -190,11 +287,12 @@ public final class ObservabilityRunState {
         return runId;
     }
 
+    SubagentRun getSubagentRun(String agentInstanceKey) {
+        return agentInstanceKey == null ? null : activeSubagentRuns.get(agentInstanceKey);
+    }
+
     String resolveSubagentRunId(String agentInstanceKey) {
-        if (agentInstanceKey == null) {
-            return "root";
-        }
-        SubagentRun run = activeSubagentRuns.get(agentInstanceKey);
+        SubagentRun run = getSubagentRun(agentInstanceKey);
         return run != null ? run.runId() : "root";
     }
 
@@ -202,11 +300,18 @@ public final class ObservabilityRunState {
         return agentInstanceKey == null ? null : activeSubagentRuns.remove(agentInstanceKey);
     }
 
-    void putToolCall(String callId, Span span, long startNanos, String subagentRunId, boolean orchestratorControlTool) {
+    void putToolCall(String callId,
+                     Span span,
+                     long startNanos,
+                     String subagentRunId,
+                     boolean orchestratorControlTool,
+                     String dispatchTarget) {
         if (callId == null) {
             return;
         }
-        activeToolCalls.put(callId, new ActiveToolCall(span, startNanos, subagentRunId, orchestratorControlTool));
+        activeToolCalls.put(
+                callId,
+                new ActiveToolCall(span, startNanos, subagentRunId, orchestratorControlTool, dispatchTarget));
     }
 
     ActiveToolCall takeToolCall(String callId) {
@@ -221,11 +326,19 @@ public final class ObservabilityRunState {
                 entry.span().end();
             }
         }
+        pendingDispatchSpans.clear();
         for (String agentKey : activeSubagentRuns.keySet()) {
             SubagentRun run = activeSubagentRuns.remove(agentKey);
-            if (run != null && run.span() != null) {
-                run.span().tag("success", "false");
-                run.span().end();
+            if (run != null) {
+                Span danglingReasoning = run.takeActiveReasoningSpan();
+                if (danglingReasoning != null) {
+                    danglingReasoning.tag("success", "false");
+                    danglingReasoning.end();
+                }
+                if (run.span() != null) {
+                    run.span().tag("success", "false");
+                    run.span().end();
+                }
             }
         }
     }

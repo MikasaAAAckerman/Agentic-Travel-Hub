@@ -21,16 +21,20 @@ import io.agentscope.core.model.ChatUsage;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.tool.Toolkit;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.micrometer.tracing.Span;
 import io.micrometer.tracing.Tracer;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import reactor.util.context.Context;
 
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -218,5 +222,152 @@ class ObservabilityHookTest {
                     && "WeatherAgent".equals(evt.agent())
                     && Boolean.TRUE.equals(evt.success());
         });
+    }
+
+    @Test
+    @DisplayName("Span 按 Root -> agent_spawn -> Subagent -> Reasoning / Tool 严格四层父子挂载且并发隔离")
+    void buildsFourLevelSpanHierarchyAcrossConcurrentSubagents() {
+        List<RecordedSpan> recorded = new ArrayList<>();
+        Tracer recordingTracer = mock(Tracer.class);
+        when(recordingTracer.nextSpan()).thenAnswer(inv -> createRecordingSpan(null, recorded));
+        when(recordingTracer.nextSpan(any(Span.class)))
+                .thenAnswer(inv -> createRecordingSpan(inv.getArgument(0), recorded));
+
+        ObservabilityRunState state = new ObservabilityRunState(
+                new TravelRunScope("u1", "s1", 10L, "tr-tree"), line -> {});
+        ObservabilityHook hook = new ObservabilityHook(recordingTracer, null, state, traceId -> false);
+
+        Agent root = mockAgent();
+        Agent weatherSub = mock(Agent.class);
+        when(weatherSub.getName()).thenReturn("WeatherAgent");
+        Agent foodSub = mock(Agent.class);
+        when(foodSub.getName()).thenReturn("FoodAgent");
+
+        Toolkit toolkit = new Toolkit();
+        ToolUseBlock spawnWeather = new ToolUseBlock(
+                "sp-w", "agent_spawn", Map.of("agent_id", "WeatherAgent", "task", "查天气"));
+        ToolUseBlock spawnFood = new ToolUseBlock(
+                "sp-f", "agent_spawn", Map.of("agent_id", "FoodAgent", "task", "找美食"));
+        ToolUseBlock weatherTool = new ToolUseBlock("tw-1", "weatherQueryTool", Map.of("city", "广州"));
+        ToolUseBlock foodTool = new ToolUseBlock("tf-1", "authenticLocalFoodTool", Map.of("city", "广州"));
+        Msg msg = Msg.builder()
+                .role(MsgRole.ASSISTANT)
+                .content(TextBlock.builder().text("ok").build())
+                .usage(new ChatUsage(15, 5, 0.01))
+                .build();
+
+        // 1. Root 发起两路并行 agent_spawn
+        hook.onEvent(new PreCallEvent(root, List.of())).block();
+        hook.onEvent(new PreReasoningEvent(root, "deepseek-chat", GenerateOptions.builder().build(), List.of())).block();
+        hook.onEvent(new PostReasoningEvent(root, "deepseek-chat", GenerateOptions.builder().build(), msg)).block();
+        hook.onEvent(new PreActingEvent(root, toolkit, spawnWeather)).block();
+        hook.onEvent(new PreActingEvent(root, toolkit, spawnFood)).block();
+
+        // 2. 两个 Subagent 并发执行（交错触发 PreCall / PreReasoning / PreActing）
+        hook.onEvent(new PreCallEvent(weatherSub, List.of())).block();
+        hook.onEvent(new PreCallEvent(foodSub, List.of())).block();
+        hook.onEvent(new PreReasoningEvent(weatherSub, "deepseek-chat", GenerateOptions.builder().build(), List.of())).block();
+        hook.onEvent(new PreReasoningEvent(foodSub, "deepseek-chat", GenerateOptions.builder().build(), List.of())).block();
+        hook.onEvent(new PostReasoningEvent(weatherSub, "deepseek-chat", GenerateOptions.builder().build(), msg)).block();
+        hook.onEvent(new PostReasoningEvent(foodSub, "deepseek-chat", GenerateOptions.builder().build(), msg)).block();
+
+        hook.onEvent(new PreActingEvent(weatherSub, toolkit, weatherTool)).block();
+        hook.onEvent(new PreActingEvent(foodSub, toolkit, foodTool)).block();
+        hook.onEvent(new PostActingEvent(weatherSub, toolkit, weatherTool,
+                ToolResultBlock.of("tw-1", "weatherQueryTool", TextBlock.builder().text("sunny").build()))).block();
+        hook.onEvent(new PostActingEvent(foodSub, toolkit, foodTool,
+                ToolResultBlock.of("tf-1", "authenticLocalFoodTool", TextBlock.builder().text("dimsum").build()))).block();
+
+        hook.onEvent(new PreReasoningEvent(weatherSub, "deepseek-chat", GenerateOptions.builder().build(), List.of())).block();
+        hook.onEvent(new PostReasoningEvent(weatherSub, "deepseek-chat", GenerateOptions.builder().build(), msg)).block();
+        hook.onEvent(new PostCallEvent(weatherSub, msg)).block();
+        hook.onEvent(new PostCallEvent(foodSub, msg)).block();
+
+        hook.onEvent(new PostActingEvent(root, toolkit, spawnWeather,
+                ToolResultBlock.of("sp-w", "agent_spawn", TextBlock.builder().text("done").build()))).block();
+        hook.onEvent(new PostActingEvent(root, toolkit, spawnFood,
+                ToolResultBlock.of("sp-f", "agent_spawn", TextBlock.builder().text("done").build()))).block();
+        hook.onEvent(new PostCallEvent(root, msg)).block();
+
+        RecordedSpan rootSpan = findSpan(recorded, "Agent.travel-harness-v6");
+        RecordedSpan spawnWeatherSpan = findSpan(recorded, "Tool.agent_spawn:WeatherAgent");
+        RecordedSpan spawnFoodSpan = findSpan(recorded, "Tool.agent_spawn:FoodAgent");
+        RecordedSpan weatherSubSpan = findSpan(recorded, "Subagent.WeatherAgent");
+        RecordedSpan foodSubSpan = findSpan(recorded, "Subagent.FoodAgent");
+        RecordedSpan weatherReason1 = findSpan(recorded, "Reasoning.WeatherAgent#1");
+        RecordedSpan weatherReason2 = findSpan(recorded, "Reasoning.WeatherAgent#2");
+        RecordedSpan foodReason1 = findSpan(recorded, "Reasoning.FoodAgent#1");
+        RecordedSpan weatherToolSpan = findSpan(recorded, "Tool.weatherQueryTool");
+        RecordedSpan foodToolSpan = findSpan(recorded, "Tool.authenticLocalFoodTool");
+
+        assertThat(rootSpan.parent).isNull();
+        assertThat(spawnWeatherSpan.parent).isSameAs(rootSpan.proxy);
+        assertThat(spawnFoodSpan.parent).isSameAs(rootSpan.proxy);
+        assertThat(weatherSubSpan.parent).isSameAs(spawnWeatherSpan.proxy);
+        assertThat(foodSubSpan.parent).isSameAs(spawnFoodSpan.proxy);
+        assertThat(weatherReason1.parent).isSameAs(weatherSubSpan.proxy);
+        assertThat(weatherReason2.parent).isSameAs(weatherSubSpan.proxy);
+        assertThat(foodReason1.parent).isSameAs(foodSubSpan.proxy);
+        assertThat(weatherToolSpan.parent).isSameAs(weatherSubSpan.proxy);
+        assertThat(foodToolSpan.parent).isSameAs(foodSubSpan.proxy);
+        assertThat(weatherSubSpan.tags).containsEntry("reasoning.rounds", "2");
+        assertThat(foodSubSpan.tags).containsEntry("reasoning.rounds", "1");
+        assertThat(recorded).allMatch(s -> s.ended);
+    }
+
+    private static RecordedSpan findSpan(List<RecordedSpan> spans, String name) {
+        return spans.stream()
+                .filter(s -> name.equals(s.name))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Missing span: " + name));
+    }
+
+    private static Span createRecordingSpan(Span parent, List<RecordedSpan> recorded) {
+        RecordedSpan state = new RecordedSpan(parent);
+        recorded.add(state);
+        Span proxy = (Span) Proxy.newProxyInstance(
+                ObservabilityHookTest.class.getClassLoader(),
+                new Class<?>[]{Span.class},
+                (p, method, args) -> {
+                    switch (method.getName()) {
+                        case "name" -> {
+                            state.name = (String) args[0];
+                            return p;
+                        }
+                        case "tag" -> {
+                            state.tags.put(String.valueOf(args[0]), String.valueOf(args[1]));
+                            return p;
+                        }
+                        case "start" -> {
+                            state.started = true;
+                            return p;
+                        }
+                        case "end" -> {
+                            state.ended = true;
+                            return null;
+                        }
+                        case "error" -> {
+                            return p;
+                        }
+                        default -> {
+                            return p;
+                        }
+                    }
+                });
+        state.proxy = proxy;
+        return proxy;
+    }
+
+    private static final class RecordedSpan {
+        final Span parent;
+        final Map<String, String> tags = new LinkedHashMap<>();
+        Span proxy;
+        String name;
+        boolean started;
+        boolean ended;
+
+        RecordedSpan(Span parent) {
+            this.parent = parent;
+        }
     }
 }
