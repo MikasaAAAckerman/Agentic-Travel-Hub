@@ -12,10 +12,9 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * Automatically translates any AgentScope {@link AgentTool} call (including all 129+
- * Spring AI {@code @Tool} methods in {@code hub-tools}, {@code TravelTaskToolAdapter},
- * {@code TravelRagTool}, and Harness built-in memory tools) into human-readable Chinese
- * action labels and parameter summaries using tool/parameter metadata rather than a brittle switch.
+ * 基于工具与参数元数据（而非硬编码的 switch 分支），自动将任意 AgentScope {@link AgentTool} 调用
+ * （涵盖 {@code hub-tools} 中的 120+ 个 Spring AI {@code @Tool} 方法、{@code TravelTaskToolAdapter}、
+ * {@code TravelRagTool} 及 Harness 内置记忆工具）翻译成可读的中文行为标签与入参摘要。
  */
 public final class ToolSemanticFormatter {
 
@@ -145,7 +144,7 @@ public final class ToolSemanticFormatter {
             return null;
         }
 
-        // Prefer the clause that describes actual capability rather than intro hype.
+        // 优先选择描述真实功能的从句，跳过前面的情绪化宣传语。
         String chosen = null;
         for (String clause : clauses) {
             boolean looksHype = HYPE_MARKER_RE.matcher(clause).find() && clause.length() <= 24;

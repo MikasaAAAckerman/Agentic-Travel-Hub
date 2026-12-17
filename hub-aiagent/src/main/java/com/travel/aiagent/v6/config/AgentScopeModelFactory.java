@@ -15,10 +15,10 @@ import org.springframework.stereotype.Component;
 import java.util.Locale;
 
 /**
- * Resolves and caches AgentScope {@link OpenAIChatModel} instances for v6 from the
- * existing {@code agent-model.*} pool (preferring {@code agent-model.v6}, then
- * {@code agent-model.planner}), with fallback to {@code agentscope.v6.*} or
- * {@code spring.ai.openai.*}.
+ * 为 v6 解析并缓存 AgentScope {@link OpenAIChatModel} 实例：
+ * 优先从现有 {@code agent-model.*} 模型池读取（先找 {@code agent-model.v6}，
+ * 其次降级到 {@code agent-model.planner}），再兜底到 {@code agentscope.v6.*}
+ * 或 {@code spring.ai.openai.*} 配置。
  */
 @Slf4j
 @Component

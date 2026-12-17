@@ -29,12 +29,11 @@ import java.util.Set;
 import java.util.function.Supplier;
 
 /**
- * Defines and registers the six vertical domain subagents for v6 onto {@link HarnessAgent.Builder}.
+ * 定义并向 {@link HarnessAgent.Builder} 注册 v6 的 6 位垂直领域子专家。
  *
- * <p>Each subagent runs an isolated {@link ReActAgent} with domain-scoped tools
- * bridged from {@code hub-tools}, optional local RAG ({@link TravelRagTool}),
- * or scoped travel-task tools ({@link TravelTaskToolAdapter}), while sharing
- * the parent's {@link ObservabilityHook}.
+ * <p>每位子专家运行在独立的 {@link ReActAgent} 实例中，按领域隔离挂载 {@code hub-tools} 工具、
+ * 可选本地知识库检索（{@link TravelRagTool}）或受控行程工具（{@link TravelTaskToolAdapter}），
+ * 并与总控共享同一个 {@link ObservabilityHook}。
  */
 @Component
 public class TravelSubagentCatalog {
@@ -85,7 +84,7 @@ public class TravelSubagentCatalog {
     }
 
     /**
-     * Minimal constructor for unit tests verifying subagent registration without loading hub-tools beans.
+     * 单元测试极简构造函数：无需加载 {@code hub-tools} Bean，即可验证子专家注册逻辑。
      */
     public TravelSubagentCatalog(TravelTaskToolAdapter travelTaskToolAdapter,
                                  TravelRagTool travelRagTool,
@@ -104,7 +103,7 @@ public class TravelSubagentCatalog {
     }
 
     /**
-     * Registers all 6 domain subagents onto {@code builder}.
+     * 向 {@code builder} 批量注册全部 6 位领域子专家。
      */
     public void registerAll(HarnessAgent.Builder builder, Model subagentModel, ObservabilityHook hook) {
         Objects.requireNonNull(builder, "builder must not be null");
@@ -119,7 +118,7 @@ public class TravelSubagentCatalog {
     }
 
     /**
-     * Returns the ordered catalog specifications for inspection and testing.
+     * 返回按固定顺序排列的子专家规格列表，供检视或单测使用。
      */
     public List<SubagentSpec> specs() {
         return List.of(

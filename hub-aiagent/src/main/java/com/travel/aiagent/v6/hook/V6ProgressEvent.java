@@ -7,9 +7,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 
 /**
- * Structured SSE progress payload emitted by v6 {@link ObservabilityHook}
- * so the frontend can render a grouped, semantic Orchestrator -> Subagent -> Tool tree
- * without colliding with streamed Markdown text.
+ * 由 v6 {@link ObservabilityHook} 发送的结构化 SSE 进度载荷，
+ * 用于驱动前端渲染按「总控 → 子专家 → 工具调用」三层分组的语义执行树，并与流式 Markdown 正文完全隔离。
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record V6ProgressEvent(

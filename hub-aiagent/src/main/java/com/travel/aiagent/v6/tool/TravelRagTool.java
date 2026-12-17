@@ -13,8 +13,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Fail-open AgentScope tool exposing the repository's hybrid travel knowledge base
- * (PDF guides + multimodal RAG) to v6 subagents.
+ * 面向 v6 子专家暴露本仓库混合旅行知识库（PDF 攻略 + 多模态 RAG）的 AgentScope 工具，异常时支持 fail-open 降级提示。
  */
 @Slf4j
 @Component

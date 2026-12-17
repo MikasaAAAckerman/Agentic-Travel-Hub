@@ -277,7 +277,7 @@ class HarnessTravelEngineTest {
         assertThat(v6Events).anyMatch(e -> "subagent_done".equals(e.type())
                 && TravelTaskTools.GROUP_NAME.equals(e.agent())
                 && Boolean.TRUE.equals(e.success()));
-        // Raw agent_spawn control calls must not clutter the UI tool tree
+        // 原始的 agent_spawn 控制类调用不应污染前端执行树展示
         assertThat(v6Events).noneMatch(e -> "tool_start".equals(e.type()) && "agent_spawn".equals(e.tool()));
         assertThat(frames.get(frames.size() - 2)).isEqualTo(HarnessTravelEngine.FINAL_BANNER);
         assertThat(frames.get(frames.size() - 1)).isEqualTo(HarnessTravelEngine.SSE_TASKS_UPDATED_SIGNAL);
@@ -300,7 +300,7 @@ class HarnessTravelEngineTest {
         assertThat(merged).contains("已为你保存京都行程。");
         assertThat(merged).doesNotContain("SUBAGENT_INTERNAL_TEXT");
         verify(taskRepository).replacePending(eq("user_1"), eq("sess_1"), eq(100L), eq("tr-1"), anyList());
-        // Pre-tool chatter was cleared so persisted reply contains only the final answer
+        // 工具调用前的过渡闲聊已被清空，因此落库的最终回复应仅保留正式结论
         verify(chatHistoryRepository).closeRound(
                 eq(100L),
                 eq("已为你保存京都行程。"),
@@ -339,7 +339,7 @@ class HarnessTravelEngineTest {
         firstEngine.executeStream("第一轮想去奈良", "user_1", "sess_A", "tr-a1").collectList().block();
         firstEngine.executeStream("新窗口问大阪", "user_1", "sess_B", "tr-b1").collectList().block();
 
-        // Simulate app restart with a brand new HarnessTravelEngine pointing at the same workspaceRoot
+        // 模拟服务重启：使用指向同一 workspaceRoot 的全新 HarnessTravelEngine 实例
         HarnessTravelEngine restartedEngine = newEngine(recordingModel, recordingModel);
         restartedEngine.executeStream("重启后继续聊奈良预算", "user_1", "sess_A", "tr-a2").collectList().block();
         restartedEngine.executeStream("另一个用户同窗口名", "user_2", "sess_A", "tr-u2").collectList().block();

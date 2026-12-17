@@ -3,8 +3,8 @@ package com.travel.aiagent.v6.tool;
 import io.agentscope.core.agent.RuntimeContext;
 
 /**
- * Explicit per-request identity and tracing scope carried via AgentScope {@link RuntimeContext}
- * so tools and hooks never depend on {@link ThreadLocal}.
+ * 通过 AgentScope {@link RuntimeContext} 显式透传的请求级身份与链路作用域，
+ * 确保工具与 Hook 完全不依赖 {@link ThreadLocal}。
  */
 public record TravelRunScope(
         String userId,

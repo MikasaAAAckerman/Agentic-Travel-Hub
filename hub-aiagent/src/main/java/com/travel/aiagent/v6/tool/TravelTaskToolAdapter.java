@@ -14,9 +14,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * AgentScope {@code @Tool} adapter over {@link TravelTaskReadExecutor} and
- * {@link TravelTaskRepository}. Identity and session boundaries are resolved
- * strictly from {@link RuntimeContext} rather than {@code ThreadLocal}.
+ * 基于 {@link TravelTaskReadExecutor} 与 {@link TravelTaskRepository} 封装的 AgentScope {@code @Tool} 适配器：
+ * 身份与会话隔离边界严格从 {@link RuntimeContext} 解析，不读取 {@code ThreadLocal}。
  */
 @Component
 public class TravelTaskToolAdapter {

@@ -1,5 +1,8 @@
 package com.travel.aiagent.v6.hook;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.travel.aiagent.common.metrics.AgentMetrics;
 import com.travel.aiagent.v6.tool.TravelRunScope;
 import io.agentscope.core.agent.Agent;
@@ -25,6 +28,8 @@ import io.micrometer.tracing.Span;
 import io.micrometer.tracing.Tracer;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import reactor.util.context.Context;
 
 import java.lang.reflect.Proxy;
@@ -313,6 +318,88 @@ class ObservabilityHookTest {
         assertThat(weatherSubSpan.tags).containsEntry("reasoning.rounds", "2");
         assertThat(foodSubSpan.tags).containsEntry("reasoning.rounds", "1");
         assertThat(recorded).allMatch(s -> s.ended);
+    }
+
+    @Test
+    @DisplayName("Hook 生命周期日志准确携带 ELK MDC 字段并在回调结束后无残留")
+    void populatesScopedMdcOnHookLogsWithoutLeakingThreadState() {
+        Logger hookLogger = (Logger) LoggerFactory.getLogger(ObservabilityHook.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        hookLogger.addAppender(appender);
+        MDC.clear();
+
+        try {
+            TravelRunScope scope = new TravelRunScope("u-mdc", "s-mdc", 99L, "tr-mdc-99");
+            ObservabilityRunState state = new ObservabilityRunState(scope, s -> {});
+            ObservabilityHook hook = new ObservabilityHook(Tracer.NOOP, null, state, null);
+
+            Agent root = mockAgent();
+            Agent weatherSub = mock(Agent.class);
+            when(weatherSub.getName()).thenReturn("WeatherAgent");
+            Toolkit toolkit = new Toolkit();
+
+            ToolUseBlock weatherUse = new ToolUseBlock("tw-1", "weatherQueryTool", Map.of("city", "广州"));
+            Msg subReasoningMsg = Msg.builder()
+                    .role(MsgRole.ASSISTANT)
+                    .content(List.of(TextBlock.builder().text("查询广州天气").build(), weatherUse))
+                    .usage(new ChatUsage(50, 20, 0.1))
+                    .build();
+            Msg finalMsg = Msg.builder()
+                    .role(MsgRole.ASSISTANT)
+                    .content(TextBlock.builder().text("广州明日小雨").build())
+                    .build();
+
+            hook.onEvent(new PreCallEvent(root, List.of())).block();
+            hook.onEvent(new PreCallEvent(weatherSub, List.of())).block();
+            hook.onEvent(new PreReasoningEvent(weatherSub, "deepseek-chat", GenerateOptions.builder().build(), List.of())).block();
+            hook.onEvent(new PostReasoningEvent(weatherSub, "deepseek-chat", GenerateOptions.builder().build(), subReasoningMsg)).block();
+            hook.onEvent(new PreActingEvent(weatherSub, toolkit, weatherUse)).block();
+            hook.onEvent(new PostActingEvent(weatherSub, toolkit, weatherUse,
+                    ToolResultBlock.of("tw-1", "weatherQueryTool", TextBlock.builder().text("18°C 小雨").build()))).block();
+            hook.onEvent(new PostCallEvent(weatherSub, finalMsg)).block();
+            hook.onEvent(new PostCallEvent(root, finalMsg)).block();
+
+            assertThat(MDC.getCopyOfContextMap()).isNullOrEmpty();
+
+            List<ILoggingEvent> logs = appender.list;
+            ILoggingEvent subPostReasoning = logs.stream()
+                    .filter(e -> e.getFormattedMessage().contains("PostReasoning")
+                            && "WeatherAgent".equals(e.getMDCPropertyMap().get("subAgentName")))
+                    .findFirst()
+                    .orElseThrow();
+            assertThat(subPostReasoning.getMDCPropertyMap())
+                    .containsEntry("traceId", "tr-mdc-99")
+                    .containsEntry("agentName", "WeatherAgent")
+                    .containsEntry("subAgentName", "WeatherAgent")
+                    .containsEntry("round", "1")
+                    .containsEntry("eventType", "PLANNER_OUTPUT")
+                    .containsEntry("plannerAction", "TOOL_CALL")
+                    .containsEntry("toolNames", "weatherQueryTool")
+                    .containsEntry("plannerOutput", "查询广州天气");
+
+            ILoggingEvent subPostActing = logs.stream()
+                    .filter(e -> e.getFormattedMessage().contains("PostActing"))
+                    .findFirst()
+                    .orElseThrow();
+            assertThat(subPostActing.getMDCPropertyMap())
+                    .containsEntry("eventType", "TOOL_FINISH")
+                    .containsEntry("toolNames", "weatherQueryTool")
+                    .containsEntry("workerConclusion", "18°C 小雨");
+
+            ILoggingEvent rootPostCall = logs.stream()
+                    .filter(e -> e.getFormattedMessage().contains("[V6-Hook] PostCall"))
+                    .findFirst()
+                    .orElseThrow();
+            assertThat(rootPostCall.getMDCPropertyMap())
+                    .containsEntry("traceId", "tr-mdc-99")
+                    .containsEntry("agentName", "travel-harness-v6")
+                    .containsEntry("eventType", "ORCHESTRATOR_FINISH")
+                    .doesNotContainKey("subAgentName");
+        } finally {
+            hookLogger.detachAppender(appender);
+            MDC.clear();
+        }
     }
 
     private static RecordedSpan findSpan(List<RecordedSpan> spans, String name) {

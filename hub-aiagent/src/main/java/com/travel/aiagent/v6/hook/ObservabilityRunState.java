@@ -1,6 +1,7 @@
 package com.travel.aiagent.v6.hook;
 
 import com.travel.aiagent.v6.tool.TravelRunScope;
+import io.agentscope.core.agent.Agent;
 import io.micrometer.tracing.Span;
 
 import java.util.ArrayDeque;
@@ -17,8 +18,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
- * Per-run observability and structured SSE progress state attached explicitly to
- * {@code RuntimeContext} (zero {@code ThreadLocal} storage).
+ * 单次运行周期内的可观测性与结构化 SSE 进度状态容器，显式挂载在 {@code RuntimeContext}
+ * 中传递（零 {@code ThreadLocal} 存储）。
  */
 public final class ObservabilityRunState {
 
@@ -294,6 +295,18 @@ public final class ObservabilityRunState {
     String resolveSubagentRunId(String agentInstanceKey) {
         SubagentRun run = getSubagentRun(agentInstanceKey);
         return run != null ? run.runId() : "root";
+    }
+
+    int resolveSubagentRound(Agent agent) {
+        if (agent == null || agent.getName() == null) {
+            return 0;
+        }
+        SubagentRun run = getSubagentRun(agentInstanceKey(agent, agent.getName()));
+        return run != null ? run.reasoningRounds() : 0;
+    }
+
+    static String agentInstanceKey(Agent agent, String agentName) {
+        return agent != null ? agentName + "#" + System.identityHashCode(agent) : agentName;
     }
 
     SubagentRun finishSubagentRun(String agentInstanceKey) {

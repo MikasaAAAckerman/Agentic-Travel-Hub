@@ -1,5 +1,6 @@
 package com.travel.aiagent.v6;
 
+import com.travel.aiagent.common.constant.AgentEventType;
 import com.travel.aiagent.common.domain.ChatHistoryDO;
 import com.travel.aiagent.common.metrics.AgentMetrics;
 import com.travel.aiagent.common.repository.ChatHistoryRepository;
@@ -8,6 +9,7 @@ import com.travel.aiagent.v6.agent.TravelSubagentCatalog;
 import com.travel.aiagent.v6.config.AgentScopeModelFactory;
 import com.travel.aiagent.v6.hook.ObservabilityHook;
 import com.travel.aiagent.v6.hook.ObservabilityRunState;
+import com.travel.aiagent.v6.hook.V6MdcScope;
 import com.travel.aiagent.v6.tool.TravelRunScope;
 import com.travel.aiagent.v6.tool.TravelTaskToolAdapter;
 import io.agentscope.core.agent.RuntimeContext;
@@ -42,21 +44,21 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * AgentScope {@link HarnessAgent}-based travel engine (v6).
+ * 基于 AgentScope {@link HarnessAgent} 的 v6 旅行规划引擎。
  *
- * <p>Replaces manual {@code StateGraph} / {@code ThreadLocal AgentMDC} boilerplate with:
+ * <p>用框架原生能力替代手工编写的 {@code StateGraph} 与 {@code ThreadLocal AgentMDC} 样板代码：
  * <ul>
- *   <li>{@link HarnessAgent} with built-in FS/Shell/Web tools disabled for safe server-side execution</li>
- *   <li>Explicit per-request {@link RuntimeContext} carrying {@link TravelRunScope} and {@link ObservabilityRunState}</li>
- *   <li>Unified {@link ObservabilityHook} for tracing, metrics, SSE progress, and task-mutation detection</li>
- *   <li>{@link TravelTaskToolAdapter} for user/session-scoped travel task read/write</li>
+ *   <li>使用 {@link HarnessAgent} 并禁用内置文件/Shell/联网危险工具，确保服务端受控运行</li>
+ *   <li>通过显式请求级 {@link RuntimeContext} 透传 {@link TravelRunScope} 与 {@link ObservabilityRunState}</li>
+ *   <li>挂载统一的 {@link ObservabilityHook} 负责链路追踪、指标统计、SSE 进度推送与行程变更感知</li>
+ *   <li>通过 {@link TravelTaskToolAdapter} 实现按用户与会话窗口隔离的行程清单读写</li>
  * </ul>
  */
 @Slf4j
 @Service
 public class HarnessTravelEngine {
 
-    /** SSE control signal notifying the frontend to refresh and display the travel task list. */
+    /** SSE 控制信号：通知前端刷新并展示右侧行程清单面板。 */
     public static final String SSE_TASKS_UPDATED_SIGNAL = "__EVENT__:TASKS_UPDATED";
     public static final String FINAL_BANNER = "\n🎉 最终规划完成：\n";
     public static final String ROOT_AGENT_NAME = "travel-harness-v6";
@@ -122,7 +124,7 @@ public class HarnessTravelEngine {
     }
 
     /**
-     * Constructor for unit testing with an explicit stub/mock {@link Model} without Spring DI.
+     * 单元测试专用构造函数：不依赖 Spring DI，直接注入桩/Mock {@link Model}。
      */
     public HarnessTravelEngine(
             Model streamingModel,
@@ -154,7 +156,7 @@ public class HarnessTravelEngine {
     }
 
     /**
-     * Executes a travel planning/chat turn via {@link HarnessAgent} and emits SSE-compatible chunks.
+     * 通过 {@link HarnessAgent} 执行一轮旅行规划/对话，并输出兼容前端协议的 SSE 数据流。
      */
     public Flux<String> executeStream(String prompt, String userId, String sessionId, String traceId) {
         if (prompt == null || prompt.isBlank()) {
@@ -166,7 +168,12 @@ public class HarnessTravelEngine {
 
         return Flux.create(sink -> {
             HarnessAgent agent = getOrCreateAgent();
-            Long chatId = openRoundSafely(userId, sessionId, effectiveTraceId, prompt);
+            Long chatId;
+            try (V6MdcScope ignored = V6MdcScope.open(
+                    effectiveTraceId, userId, sessionId, null, ROOT_AGENT_NAME, null, 0,
+                    AgentEventType.ORCHESTRATOR_ROUND.getType())) {
+                chatId = openRoundSafely(userId, sessionId, effectiveTraceId, prompt);
+            }
             TravelRunScope scope = new TravelRunScope(userId, sessionId, chatId, effectiveTraceId);
             ObservabilityRunState runState = new ObservabilityRunState(scope, sink::next);
 
@@ -192,8 +199,11 @@ public class HarnessTravelEngine {
                 }
             });
 
-            log.info("[V6] HarnessAgent 开始执行 | traceId={} | userId={} | sessionId={} | chatId={}",
-                    effectiveTraceId, userId, sessionId, chatId);
+            try (V6MdcScope ignored = V6MdcScope.open(
+                    scope, ROOT_AGENT_NAME, null, 0, AgentEventType.ORCHESTRATOR_ROUND.getType())) {
+                log.info("[V6] HarnessAgent 开始执行 | traceId={} | userId={} | sessionId={} | chatId={}",
+                        effectiveTraceId, userId, sessionId, chatId);
+            }
 
             UserMessage turnMessage = buildTurnUserMessage(prompt, chatId);
             Disposable innerSubscription = agent.streamEvents(turnMessage, runtimeContext)
@@ -201,8 +211,11 @@ public class HarnessTravelEngine {
                             event -> onAgentEvent(event, sink::next, streamedText, finalResultText),
                             error -> {
                                 completedOrErrored.set(true);
-                                log.error("[V6] HarnessAgent 执行异常 | traceId={}", effectiveTraceId, error);
-                                closeRoundSafely(chatId, null, ChatHistoryDO.FinishReason.FAILED, runState);
+                                try (V6MdcScope ignored = V6MdcScope.open(
+                                        runState, ROOT_AGENT_NAME, AgentEventType.ERROR.getType())) {
+                                    log.error("[V6] HarnessAgent 执行异常 | traceId={}", effectiveTraceId, error);
+                                    closeRoundSafely(chatId, null, ChatHistoryDO.FinishReason.FAILED, runState);
+                                }
                                 removeSessionSafely(effectiveTraceId);
                                 sink.error(error);
                             },
@@ -238,7 +251,10 @@ public class HarnessTravelEngine {
                                 String finishReason = cancelled
                                         ? ChatHistoryDO.FinishReason.CANCELLED
                                         : ChatHistoryDO.FinishReason.FINISH;
-                                closeRoundSafely(chatId, reply, finishReason, runState);
+                                try (V6MdcScope ignored = V6MdcScope.open(
+                                        runState, ROOT_AGENT_NAME, AgentEventType.ORCHESTRATOR_FINISH.getType())) {
+                                    closeRoundSafely(chatId, reply, finishReason, runState);
+                                }
                                 removeSessionSafely(effectiveTraceId);
                                 sink.complete();
                             });
@@ -248,7 +264,10 @@ public class HarnessTravelEngine {
                 if (!completedOrErrored.get() && agentMetrics != null) {
                     agentMetrics.recordAgentStop();
                 }
-                closeRoundSafely(chatId, "（用户已停止本次规划）", ChatHistoryDO.FinishReason.CANCELLED, runState);
+                try (V6MdcScope ignored = V6MdcScope.open(
+                        runState, ROOT_AGENT_NAME, AgentEventType.ORCHESTRATOR_FINISH.getType())) {
+                    closeRoundSafely(chatId, "（用户已停止本次规划）", ChatHistoryDO.FinishReason.CANCELLED, runState);
+                }
                 removeSessionSafely(effectiveTraceId);
                 if (!innerSubscription.isDisposed()) {
                     innerSubscription.dispose();

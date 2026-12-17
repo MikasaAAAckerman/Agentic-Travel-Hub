@@ -1,6 +1,7 @@
 package com.travel.aiagent.v6.hook;
 
 import com.alibaba.fastjson2.JSON;
+import com.travel.aiagent.common.constant.AgentEventType;
 import com.travel.aiagent.common.metrics.AgentMetrics;
 import com.travel.aiagent.v6.tool.TravelRunScope;
 import io.agentscope.core.agent.RuntimeContext;
@@ -35,14 +36,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 
 /**
- * Unified AgentScope {@link Hook} for v6 observability, structured SSE execution-tree
- * events, travel task mutation tracking, and cooperative cancellation — with zero {@code ThreadLocal}.
+ * v6 统一可观测性 {@link Hook}：负责链路追踪（Span）、监控指标、ELK MDC 桥接、
+ * 结构化 SSE 执行树事件推送、行程变更感知与协作式停止取消（零 {@code ThreadLocal} 依赖）。
  */
 @Slf4j
 public class ObservabilityHook implements Hook {
 
     /**
-     * Key used by AgentScope {@code AgentBase} to store {@link RuntimeContext} in Reactor Context.
+     * AgentScope {@code AgentBase} 在 Reactor Context 中存放 {@link RuntimeContext} 的固定键名。
      */
     static final String RUNTIME_CONTEXT_KEY = "io.agentscope.core.agent.AgentBase.runtimeContext";
 
@@ -117,19 +118,57 @@ public class ObservabilityHook implements Hook {
 
     @SuppressWarnings("deprecation")
     private void handleEvent(HookEvent event, ObservabilityRunState state) {
-        log.info(" 进入handleEvent事件，event为：{} ，state为：{} ", JSON.toJSONString(event), JSON.toJSONString(state));
-        switch (event) {
-            case PreCallEvent preCall -> onPreCall(preCall, state);
-            case PreReasoningEvent preReasoning -> onPreReasoning(preReasoning, state);
-            case PostReasoningEvent postReasoning -> onPostReasoning(postReasoning, state);
-            case PreActingEvent preActing -> onPreActing(preActing, state);
-            case PostActingEvent postActing -> onPostActing(postActing, state);
-            case PostCallEvent postCall -> onPostCall(postCall, state);
-            case ErrorEvent errorEvent -> onError(errorEvent, state);
-            default -> {
-                // Chunk / summary events are handled directly by HarnessTravelEngine flux.
+        try (V6MdcScope ignored = openEventMdcScope(event, state)) {
+            if (log.isDebugEnabled()) {
+                log.debug("[V6-Hook] handleEvent | type={} | event={}",
+                        event.getClass().getSimpleName(), JSON.toJSONString(event));
+            }
+            switch (event) {
+                case PreCallEvent preCall -> onPreCall(preCall, state);
+                case PreReasoningEvent preReasoning -> onPreReasoning(preReasoning, state);
+                case PostReasoningEvent postReasoning -> onPostReasoning(postReasoning, state);
+                case PreActingEvent preActing -> onPreActing(preActing, state);
+                case PostActingEvent postActing -> onPostActing(postActing, state);
+                case PostCallEvent postCall -> onPostCall(postCall, state);
+                case ErrorEvent errorEvent -> onError(errorEvent, state);
+                default -> {
+                    // Chunk / summary 等流式增量事件由 HarnessTravelEngine 订阅 Flux 直接处理，此处忽略。
+                }
             }
         }
+    }
+
+    private V6MdcScope openEventMdcScope(HookEvent event, ObservabilityRunState state) {
+        String agentName = agentName(event);
+        boolean isRoot = isRootAgent(agentName);
+        ObservabilityRunState.SubagentRun sub = isRoot ? null : state.getSubagentRun(agentInstanceKey(event));
+        int round = isRoot ? state.reasoningRounds() : (sub != null ? sub.reasoningRounds() : 0);
+        String subAgentName = isRoot ? null : agentName;
+        return V6MdcScope.open(state.scope(), agentName, subAgentName, round, resolveEventType(event, isRoot));
+    }
+
+    private String resolveEventType(HookEvent event, boolean isRoot) {
+        return switch (event) {
+            case PreCallEvent ignored -> isRoot
+                    ? AgentEventType.ORCHESTRATOR_ROUND.getType()
+                    : AgentEventType.AGENT_INVOKE.getType();
+            case PreReasoningEvent ignored -> AgentEventType.PLANNER_INPUT.getType();
+            case PostReasoningEvent ignored -> AgentEventType.PLANNER_OUTPUT.getType();
+            case PreActingEvent preActing -> {
+                String toolName = preActing.getToolUse() != null ? safe(preActing.getToolUse().getName()) : "";
+                yield (isRoot && ORCHESTRATOR_DISPATCH_TOOLS.contains(toolName))
+                        ? AgentEventType.TASK_DISPATCH.getType()
+                        : AgentEventType.TOOL_CALL.getType();
+            }
+            case PostActingEvent postActing -> isToolSuccess(postActing.getToolResult())
+                    ? AgentEventType.TOOL_FINISH.getType()
+                    : AgentEventType.TOOL_ERROR.getType();
+            case PostCallEvent ignored -> isRoot
+                    ? AgentEventType.ORCHESTRATOR_FINISH.getType()
+                    : AgentEventType.AGENT_FINISH.getType();
+            case ErrorEvent ignored -> AgentEventType.ERROR.getType();
+            default -> AgentEventType.UNKNOWN.getType();
+        };
     }
 
     private void onPreCall(PreCallEvent event, ObservabilityRunState state) {
@@ -148,6 +187,7 @@ public class ObservabilityHook implements Hook {
             String runId = state.startSubagentRun(
                     agentInstanceKey(event), agentName, subagentSpan.start(), System.nanoTime());
             String taskSummary = extractTaskSummary(event.getInputMessages());
+            V6MdcScope.setPlannerInput(taskSummary);
             state.emitEvent(V6ProgressEvent.subagentStart(runId, agentName, taskSummary));
             log.info("[V6-Hook] Subagent PreCall | subagent={} | runId={} | traceId={}",
                     agentName, runId, scope.traceId());
@@ -155,6 +195,7 @@ public class ObservabilityHook implements Hook {
         }
 
         state.markCallStarted(System.nanoTime());
+        V6MdcScope.setPlannerInput(extractTaskSummary(event.getInputMessages()));
 
         Span rootSpan = tracer.nextSpan()
                 .name("Agent." + agentName)
@@ -181,6 +222,8 @@ public class ObservabilityHook implements Hook {
         if (!isRootAgent(agentName)) {
             ObservabilityRunState.SubagentRun sub = state.getSubagentRun(agentInstanceKey(event));
             int round = sub != null ? sub.nextReasoningRound() : 1;
+            V6MdcScope.setRound(round);
+            V6MdcScope.setPlannerInput(extractTaskSummary(event.getInputMessages()));
             if (sub != null) {
                 sub.setReasoningStartNanos(System.nanoTime());
                 Span parent = sub.span() != null ? sub.span() : state.rootSpan();
@@ -201,6 +244,8 @@ public class ObservabilityHook implements Hook {
         }
 
         int round = state.nextReasoningRound();
+        V6MdcScope.setRound(round);
+        V6MdcScope.setPlannerInput(extractTaskSummary(event.getInputMessages()));
         state.setReasoningStartNanos(System.nanoTime());
         state.resetRoundDispatch();
 
@@ -236,6 +281,21 @@ public class ObservabilityHook implements Hook {
             state.addTokenUsage(usage.getInputTokens(), usage.getOutputTokens());
         }
 
+        List<ToolUseBlock> toolUses = reasoningMsg != null
+                ? reasoningMsg.getContentBlocks(ToolUseBlock.class)
+                : List.of();
+        boolean hasToolCalls = toolUses != null && !toolUses.isEmpty();
+        String action = hasToolCalls ? "TOOL_CALL" : "FINISH";
+        String plannedTools = hasToolCalls
+                ? toolUses.stream().map(ToolUseBlock::getName).filter(n -> n != null && !n.isBlank())
+                        .collect(java.util.stream.Collectors.joining(","))
+                : "";
+        V6MdcScope.setPlannerAction(action);
+        V6MdcScope.setToolNames(plannedTools);
+        V6MdcScope.setPlannerOutput(reasoningMsg != null && !safe(reasoningMsg.getTextContent()).isBlank()
+                ? reasoningMsg.getTextContent()
+                : plannedTools);
+
         Span reasoningSpan = isRoot
                 ? state.takeActiveReasoningSpan()
                 : (sub != null ? sub.takeActiveReasoningSpan() : null);
@@ -247,9 +307,19 @@ public class ObservabilityHook implements Hook {
             reasoningSpan.tag("success", "true");
             reasoningSpan.end();
         }
-        if (isRoot && reasoningMsg != null && reasoningMsg.hasContentBlocks(ToolUseBlock.class)) {
+        if (isRoot && hasToolCalls) {
             state.clearPreamble();
         }
+
+        int round = isRoot ? state.reasoningRounds() : (sub != null ? sub.reasoningRounds() : 0);
+        log.info("[V6-Hook] PostReasoning | agent={} | round={} | action={} | tools={} | durationMs={} | inputTokens={} | outputTokens={}",
+                agentName,
+                round,
+                action,
+                plannedTools,
+                durationMs,
+                usage != null ? usage.getInputTokens() : 0,
+                usage != null ? usage.getOutputTokens() : 0);
 
         if (isCancelled(state)) {
             event.stopAgent();
@@ -296,6 +366,11 @@ public class ObservabilityHook implements Hook {
             state.pushPendingDispatchSpan(dispatchTarget, startedToolSpan);
         }
         state.putToolCall(callId, startedToolSpan, System.nanoTime(), runId, isOrchestratorControl, dispatchTarget);
+        V6MdcScope.setToolNames(toolName);
+        if (dispatchTarget != null) {
+            V6MdcScope.setSubAgentName(dispatchTarget);
+            V6MdcScope.setPlannerAction("TASK_DISPATCH");
+        }
 
         if (isOrchestratorControl) {
             if (dispatchTarget != null) {
@@ -335,6 +410,11 @@ public class ObservabilityHook implements Hook {
         boolean success = isToolSuccess(result);
         String outputText = extractText(result);
         state.recordToolExecuted(toolName);
+        V6MdcScope.setToolNames(toolName);
+        if (activeCall != null && activeCall.dispatchTarget() != null) {
+            V6MdcScope.setSubAgentName(activeCall.dispatchTarget());
+        }
+        V6MdcScope.setWorkerConclusion(outputText);
 
         if (isTravelTaskMutationSuccess(toolName, success, outputText)) {
             state.markTasksMutated();
@@ -387,6 +467,9 @@ public class ObservabilityHook implements Hook {
                     sub.span().end();
                 }
             }
+            if (event.getFinalMessage() != null) {
+                V6MdcScope.setWorkerConclusion(event.getFinalMessage().getTextContent());
+            }
             state.emitEvent(V6ProgressEvent.subagentDone(runId, agentName, true, durationMs));
             log.info("[V6-Hook] Subagent PostCall | subagent={} | runId={} | rounds={} | traceId={} | durationMs={}",
                     agentName, runId, subRounds, state.scope().traceId(), durationMs);
@@ -397,6 +480,10 @@ public class ObservabilityHook implements Hook {
             return;
         }
         long durationMs = elapsedMs(state.callStartNanos());
+        V6MdcScope.setToolNames(String.join(",", state.executedTools()));
+        if (event.getFinalMessage() != null) {
+            V6MdcScope.setWorkerConclusion(event.getFinalMessage().getTextContent());
+        }
 
         if (agentMetrics != null) {
             agentMetrics.recordAgentFinish(agentName, durationMs);
@@ -432,6 +519,9 @@ public class ObservabilityHook implements Hook {
     private void onError(ErrorEvent event, ObservabilityRunState state) {
         String agentName = agentName(event);
         Throwable error = event.getError();
+        if (error != null) {
+            V6MdcScope.setWorkerConclusion(error.getMessage());
+        }
         if (!isRootAgent(agentName)) {
             ObservabilityRunState.SubagentRun sub = state.finishSubagentRun(agentInstanceKey(event));
             long durationMs = sub != null ? elapsedMs(sub.startNanos()) : 0L;
@@ -537,8 +627,7 @@ public class ObservabilityHook implements Hook {
     }
 
     private static String agentInstanceKey(HookEvent event) {
-        String name = agentName(event);
-        return event.getAgent() != null ? name + "#" + System.identityHashCode(event.getAgent()) : name;
+        return ObservabilityRunState.agentInstanceKey(event.getAgent(), agentName(event));
     }
 
     private static boolean isToolSuccess(ToolResultBlock result) {

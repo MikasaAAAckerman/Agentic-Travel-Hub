@@ -1,6 +1,7 @@
 package com.travel.aiagent.v6.tool;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.travel.aiagent.v6.hook.V6MdcScope;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.tool.AgentTool;
 import io.agentscope.core.tool.ToolCallParam;
@@ -26,9 +27,8 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Bridges existing Spring AI {@code @Tool}-annotated beans (e.g. {@code hub-tools})
- * into AgentScope {@link AgentTool} instances so domain capabilities can be reused
- * by v6 subagents without duplicating tool implementations.
+ * 将现有的 Spring AI {@code @Tool} Bean（如 {@code hub-tools} 模块下的工具类）
+ * 桥接为 AgentScope {@link AgentTool} 实例，使 v6 子专家无需重复实现即可直接复用全套领域能力。
  */
 public final class SpringAiToolBridge {
 
@@ -41,15 +41,15 @@ public final class SpringAiToolBridge {
     }
 
     /**
-     * Registers every Spring AI {@code @Tool} method found on {@code bean} into {@code toolkit}.
+     * 将 {@code bean} 上所有标注了 Spring AI {@code @Tool} 的方法注册到 {@code toolkit}。
      */
     public void registerBean(Toolkit toolkit, Object bean) {
         registerBean(toolkit, bean, null);
     }
 
     /**
-     * Registers Spring AI {@code @Tool} methods on {@code bean} whose resolved tool name
-     * is in {@code allowedToolNames} (or all methods if {@code allowedToolNames} is null/empty).
+     * 将 {@code bean} 上解析名称命中 {@code allowedToolNames} 的 Spring AI {@code @Tool} 方法注册到
+     * {@code toolkit}（当白名单为 null 或空时注册全部方法）。
      */
     public void registerBean(Toolkit toolkit, Object bean, Set<String> allowedToolNames) {
         if (toolkit == null || bean == null) {
@@ -107,7 +107,11 @@ public final class SpringAiToolBridge {
 
             @Override
             public Mono<ToolResultBlock> callAsync(ToolCallParam param) {
-                return Mono.fromCallable(() -> invokeTool(bean, method, parameters, paramNames, param))
+                return Mono.fromCallable(() -> {
+                            try (V6MdcScope ignored = V6MdcScope.openForTool(param, toolName)) {
+                                return invokeTool(bean, method, parameters, paramNames, param);
+                            }
+                        })
                         .subscribeOn(Schedulers.boundedElastic());
             }
         };

@@ -5,7 +5,9 @@ import com.travel.aiagent.common.memory.ShortTermMemory;
 import com.travel.aiagent.common.router.IntentRecognitionRouter;
 import com.travel.aiagent.common.session.AgentSession;
 import com.travel.aiagent.common.session.AgentSessionRegistry;
+import com.travel.aiagent.common.constant.AgentEventType;
 import com.travel.aiagent.common.utils.AgentMDC;
+import com.travel.aiagent.v6.hook.V6MdcScope;
 import com.travel.aiagent.v0.DualCoreReactEngine;
 import com.travel.aiagent.v1.GraphReactEngine;
 import com.travel.aiagent.v2.OrchestratorAgent;
@@ -241,24 +243,33 @@ public class TravelAgentController {
                 ? "tr-" + userId + "-" + System.currentTimeMillis()
                 : traceId.trim();
 
-        log.info("[V6] 收到请求 | userId={} | sessionId={} | traceId={}", userId, sessionId, streamTraceId);
-
         Sinks.Many<String> sink = Sinks.many().unicast().onBackpressureBuffer();
         sink.tryEmitNext("✨ [V6 · AgentScope Harness] 收到任务，红豆调度规划引擎中喵！\n\n");
 
-        Disposable disposable = v6Engine.executeStream(prompt, userId, sessionId, streamTraceId)
-                .doOnNext(sink::tryEmitNext)
-                .doOnComplete(sink::tryEmitComplete)
-                .doOnError(e -> {
-                    log.error("[V6] 接口异常 | traceId={}", streamTraceId, e);
-                    sink.tryEmitNext("系统爆炸了！" + e.getMessage());
-                    sink.tryEmitComplete();
-                })
-                .subscribeOn(Schedulers.boundedElastic())
-                .subscribe();
+        try (V6MdcScope ignored = V6MdcScope.open(
+                streamTraceId, userId, sessionId, null,
+                HarnessTravelEngine.ROOT_AGENT_NAME, null, null,
+                AgentEventType.ORCHESTRATOR_ROUND.getType())) {
+            log.info("[V6] 收到请求 | userId={} | sessionId={} | traceId={}", userId, sessionId, streamTraceId);
+            Disposable disposable = v6Engine.executeStream(prompt, userId, sessionId, streamTraceId)
+                    .doOnNext(sink::tryEmitNext)
+                    .doOnComplete(sink::tryEmitComplete)
+                    .doOnError(e -> {
+                        try (V6MdcScope errMdc = V6MdcScope.open(
+                                streamTraceId, userId, sessionId, null,
+                                HarnessTravelEngine.ROOT_AGENT_NAME, null, null,
+                                AgentEventType.ERROR.getType())) {
+                            log.error("[V6] 接口异常 | traceId={}", streamTraceId, e);
+                        }
+                        sink.tryEmitNext("系统爆炸了！" + e.getMessage());
+                        sink.tryEmitComplete();
+                    })
+                    .subscribeOn(Schedulers.boundedElastic())
+                    .subscribe();
 
-        agentSessionRegistry.register(streamTraceId, disposable, sink);
-        log.info("[V6] 会话已注册，可停止 | traceId={}", streamTraceId);
+            agentSessionRegistry.register(streamTraceId, disposable, sink);
+            log.info("[V6] 会话已注册，可停止 | traceId={}", streamTraceId);
+        }
 
         return sink.asFlux();
     }

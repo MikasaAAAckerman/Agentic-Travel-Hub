@@ -2,6 +2,9 @@ package com.travel.aiagent.v6.tool;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.travel.aiagent.common.core.rag.PdfRagChannel;
+import com.travel.aiagent.v6.hook.ObservabilityRunState;
+import io.agentscope.core.agent.Agent;
+import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.message.ContentBlock;
 import io.agentscope.core.message.TextBlock;
 import io.agentscope.core.message.ToolResultBlock;
@@ -11,6 +14,7 @@ import io.agentscope.core.tool.ToolCallParam;
 import io.agentscope.core.tool.Toolkit;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.MDC;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
@@ -40,6 +44,13 @@ class SpringAiToolBridgeTest {
         @Tool(name = "ignoredOtherTool", description = "被白名单过滤的工具")
         public String ignoredOtherTool() {
             return "ignored";
+        }
+
+        @Tool(name = "mdcCaptureTool", description = "读取执行线程上的 MDC")
+        public String mdcCaptureTool(@ToolParam(description = "城市") String city) {
+            return city + "|" + MDC.get("traceId") + "|" + MDC.get("agentName")
+                    + "|" + MDC.get("subAgentName") + "|" + MDC.get("eventType")
+                    + "|" + MDC.get("toolNames");
         }
     }
 
@@ -91,6 +102,35 @@ class SpringAiToolBridgeTest {
 
         TravelRagTool disabledRag = new TravelRagTool((PdfRagChannel) null);
         assertThat(disabledRag.searchTravelKnowledge("任意")).contains("未启用");
+    }
+
+    @Test
+    @DisplayName("SpringAiToolBridge 在 boundedElastic 工具线程自动桥接并在完成后清理 MDC")
+    void bridgesAndRestoresMdcAcrossToolExecutionThread() {
+        SpringAiToolBridge bridge = new SpringAiToolBridge(new ObjectMapper());
+        Toolkit toolkit = new Toolkit();
+        bridge.registerBean(toolkit, new SampleSpringAiToolBean(), Set.of("mdcCaptureTool"));
+
+        TravelRunScope scope = new TravelRunScope("u-tool", "s-tool", 7L, "tr-tool-7");
+        ObservabilityRunState state = new ObservabilityRunState(scope, s -> {});
+        RuntimeContext runtimeContext = RuntimeContext.builder()
+                .userId("u-tool")
+                .sessionId("s-tool")
+                .put(TravelRunScope.class, scope)
+                .put(ObservabilityRunState.class, state)
+                .build();
+        Agent subAgent = mock(Agent.class);
+        when(subAgent.getName()).thenReturn("WeatherAgent");
+
+        AgentTool tool = toolkit.getTool("mdcCaptureTool");
+        ToolResultBlock result = tool.callAsync(ToolCallParam.builder()
+                .agent(subAgent)
+                .runtimeContext(runtimeContext)
+                .input(Map.of("city", "杭州"))
+                .build()).block();
+
+        assertThat(textOf(result)).isEqualTo("杭州|tr-tool-7|WeatherAgent|WeatherAgent|TOOL_CALL|mdcCaptureTool");
+        assertThat(MDC.getCopyOfContextMap()).isNullOrEmpty();
     }
 
     private static String textOf(ToolResultBlock block) {
