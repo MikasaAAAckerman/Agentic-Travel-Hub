@@ -4,7 +4,11 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.travel.aiagent.common.metrics.AgentMetrics;
+import com.travel.aiagent.common.metrics.LlmCallMetrics;
+import com.travel.aiagent.common.repository.LlmCallLogRepository;
+import com.travel.aiagent.common.service.LlmCallLogService;
 import com.travel.aiagent.v6.tool.TravelRunScope;
+import com.travel.common.domain.LlmCallLog;
 import io.agentscope.core.agent.Agent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.hook.ErrorEvent;
@@ -28,6 +32,7 @@ import io.micrometer.tracing.Span;
 import io.micrometer.tracing.Tracer;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import reactor.util.context.Context;
@@ -39,8 +44,12 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @DisplayName("单测：ObservabilityHook 事件链路、指标与任务变更追踪")
@@ -400,6 +409,129 @@ class ObservabilityHookTest {
             hookLogger.detachAppender(appender);
             MDC.clear();
         }
+    }
+
+    @Test
+    @DisplayName("v6 推理成功与异常时自动通过 LlmCallLogService 落库分步明细与指标（含 fail-open）")
+    void persistsStepByStepLlmCallLogsAndMetricsWithFailOpen() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        LlmCallMetrics llmMetrics = new LlmCallMetrics(registry);
+        LlmCallLogRepository repository = mock(LlmCallLogRepository.class);
+        LlmCallLogService llmCallLogService = new LlmCallLogService(repository, llmMetrics);
+
+        TravelRunScope scope = new TravelRunScope("u-log", "s-log", 123L, "tr-log-123");
+        ObservabilityRunState state = new ObservabilityRunState(scope, s -> {});
+        ObservabilityHook hook = new ObservabilityHook(Tracer.NOOP, null, state, null, llmCallLogService);
+
+        Agent root = mockAgent();
+        Agent weatherSub = mock(Agent.class);
+        when(weatherSub.getName()).thenReturn("WeatherAgent");
+
+        // 1. 主控第一轮：发起 agent_spawn 派发任务
+        Msg rootSysMsg = Msg.builder().role(MsgRole.SYSTEM)
+                .content(TextBlock.builder().text("你是总控专家").build()).build();
+        Msg rootUserMsg = Msg.builder().role(MsgRole.USER)
+                .content(TextBlock.builder().text("查广州明天天气").build()).build();
+        PreReasoningEvent rootPre = new PreReasoningEvent(
+                root, "deepseek-chat", GenerateOptions.builder().build(), List.of(rootUserMsg));
+        rootPre.setSystemMessage(rootSysMsg);
+
+        ToolUseBlock spawnWeather = new ToolUseBlock(
+                "sp-1", "agent_spawn", Map.of("agent_id", "WeatherAgent", "task", "查天气"));
+        Msg rootOut = Msg.builder()
+                .role(MsgRole.ASSISTANT)
+                .content(List.of(spawnWeather))
+                .usage(new ChatUsage(100, 30, 0.1))
+                .build();
+
+        hook.onEvent(new PreCallEvent(root, List.of(rootUserMsg))).block();
+        hook.onEvent(rootPre).block();
+        hook.onEvent(new PostReasoningEvent(root, "deepseek-chat", GenerateOptions.builder().build(), rootOut)).block();
+
+        // 2. 子专家带入前置工具返回结果进行第二轮总结，并在第三轮中途触发推理异常
+        hook.onEvent(new PreCallEvent(weatherSub, List.of(rootUserMsg))).block();
+        Msg subSysMsg = Msg.builder().role(MsgRole.SYSTEM)
+                .content(TextBlock.builder().text("你是气象专家").build()).build();
+        Msg subTask = Msg.builder().role(MsgRole.USER)
+                .content(TextBlock.builder().text("查广州明天天气").build()).build();
+        ToolUseBlock weatherCall = new ToolUseBlock("tw-1", "weatherQueryTool", Map.of("city", "广州"));
+        Msg subPrevAssistant = Msg.builder().role(MsgRole.ASSISTANT).content(List.of(weatherCall)).build();
+        Msg subToolResultMsg = Msg.builder().role(MsgRole.TOOL)
+                .content(ToolResultBlock.of("tw-1", "weatherQueryTool",
+                        TextBlock.builder().text("阴天 15~20°C").build()))
+                .build();
+        PreReasoningEvent subPre = new PreReasoningEvent(
+                weatherSub,
+                "deepseek-reasoner-extremely-long-model-name-over-32-chars",
+                GenerateOptions.builder().build(),
+                List.of(subTask, subPrevAssistant, subToolResultMsg));
+        subPre.setSystemMessage(subSysMsg);
+
+        Msg subAnswer = Msg.builder()
+                .role(MsgRole.ASSISTANT)
+                .content(TextBlock.builder().text("明天阴天建议带伞").build())
+                .usage(new ChatUsage(200, 40, 0.2))
+                .build();
+
+        hook.onEvent(subPre).block();
+        hook.onEvent(new PostReasoningEvent(
+                weatherSub, "deepseek-reasoner-extremely-long-model-name-over-32-chars",
+                GenerateOptions.builder().build(), subAnswer)).block();
+
+        // 3. 第三轮推理中途抛出异常，应补录一条失败明细且不阻塞调用链
+        PreReasoningEvent subErrPre = new PreReasoningEvent(
+                weatherSub, "deepseek-chat", GenerateOptions.builder().build(), List.of(subTask));
+        hook.onEvent(subErrPre).block();
+        hook.onEvent(new ErrorEvent(weatherSub, new RuntimeException("模型超时"))).block();
+
+        ArgumentCaptor<LlmCallLog> captor = ArgumentCaptor.forClass(LlmCallLog.class);
+        verify(repository, times(3)).insert(captor.capture());
+
+        List<LlmCallLog> rows = captor.getAllValues();
+        LlmCallLog rootRow = rows.get(0);
+        assertThat(rootRow.getTraceId()).isEqualTo("tr-log-123");
+        assertThat(rootRow.getUserId()).isEqualTo("u-log");
+        assertThat(rootRow.getSessionId()).isEqualTo("s-log");
+        assertThat(rootRow.getChatId()).isEqualTo(123L);
+        assertThat(rootRow.getVersion()).isEqualTo("v6");
+        assertThat(rootRow.getCallType()).isEqualTo(LlmCallLog.CallType.PLANNER);
+        assertThat(rootRow.getAgentName()).isEqualTo("travel-harness-v6");
+        assertThat(rootRow.getSystemPrompt()).isEqualTo("你是总控专家");
+        assertThat(rootRow.getUserInput()).isEqualTo("查广州明天天气");
+        assertThat(rootRow.getToolCalls()).contains("agent_spawn").contains("WeatherAgent");
+        assertThat(rootRow.getPromptTokens()).isEqualTo(100);
+        assertThat(rootRow.getCompletionTokens()).isEqualTo(30);
+        assertThat(rootRow.getSuccess()).isTrue();
+
+        LlmCallLog subRow = rows.get(1);
+        assertThat(subRow.getCallType()).isEqualTo(LlmCallLog.CallType.WORKER);
+        assertThat(subRow.getAgentName()).isEqualTo("WeatherAgent");
+        assertThat(subRow.getModelName()).hasSize(32);
+        assertThat(subRow.getToolResults()).contains("weatherQueryTool").contains("阴天 15~20°C");
+        assertThat(subRow.getHistoryContext()).contains("ASSISTANT");
+        assertThat(subRow.getLlmOutput()).isEqualTo("明天阴天建议带伞");
+        assertThat(subRow.getSuccess()).isTrue();
+
+        LlmCallLog errRow = rows.get(2);
+        assertThat(errRow.getCallType()).isEqualTo(LlmCallLog.CallType.WORKER);
+        assertThat(errRow.getSuccess()).isFalse();
+        assertThat(errRow.getErrorMessage()).isEqualTo("模型超时");
+
+        assertThat(registry.counter("llm_call_total",
+                "call_type", "PLANNER", "agent_name", "travel-harness-v6", "model_name", "deepseek-chat").count())
+                .isEqualTo(1.0);
+        assertThat(registry.counter("llm_call_errors_total",
+                "call_type", "WORKER", "agent_name", "WeatherAgent", "model_name", "deepseek-chat").count())
+                .isEqualTo(1.0);
+
+        // 验证数据库入库异常时严格 fail-open，不影响 Hook 返回
+        doThrow(new RuntimeException("DB down")).when(repository).insert(any());
+        PreReasoningEvent failOpenPre = new PreReasoningEvent(
+                root, "deepseek-chat", GenerateOptions.builder().build(), List.of(rootUserMsg));
+        assertThatCode(() -> {
+            hook.onEvent(failOpenPre).block();
+            hook.onEvent(new PostReasoningEvent(root, "deepseek-chat", GenerateOptions.builder().build(), rootOut)).block();
+        }).doesNotThrowAnyException();
     }
 
     private static RecordedSpan findSpan(List<RecordedSpan> spans, String name) {

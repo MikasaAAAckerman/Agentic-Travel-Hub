@@ -3,6 +3,7 @@ package com.travel.aiagent.v6.hook;
 import com.alibaba.fastjson2.JSON;
 import com.travel.aiagent.common.constant.AgentEventType;
 import com.travel.aiagent.common.metrics.AgentMetrics;
+import com.travel.aiagent.common.service.LlmCallLogService;
 import com.travel.aiagent.v6.tool.TravelRunScope;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.hook.ErrorEvent;
@@ -71,25 +72,35 @@ public class ObservabilityHook implements Hook {
     private final AgentMetrics agentMetrics;
     private final ObservabilityRunState fallbackState;
     private final Predicate<String> cancellationChecker;
+    private final V6LlmCallRecorder llmCallRecorder;
 
     public ObservabilityHook(Tracer tracer, AgentMetrics agentMetrics) {
-        this(tracer, agentMetrics, null, null);
+        this(tracer, agentMetrics, null, null, null);
     }
 
     public ObservabilityHook(Tracer tracer,
                              AgentMetrics agentMetrics,
                              Predicate<String> cancellationChecker) {
-        this(tracer, agentMetrics, null, cancellationChecker);
+        this(tracer, agentMetrics, null, cancellationChecker, null);
     }
 
     public ObservabilityHook(Tracer tracer,
                              AgentMetrics agentMetrics,
                              ObservabilityRunState fallbackState,
                              Predicate<String> cancellationChecker) {
+        this(tracer, agentMetrics, fallbackState, cancellationChecker, null);
+    }
+
+    public ObservabilityHook(Tracer tracer,
+                             AgentMetrics agentMetrics,
+                             ObservabilityRunState fallbackState,
+                             Predicate<String> cancellationChecker,
+                             LlmCallLogService llmCallLogService) {
         this.tracer = tracer != null ? tracer : Tracer.NOOP;
         this.agentMetrics = agentMetrics;
         this.fallbackState = fallbackState;
         this.cancellationChecker = cancellationChecker;
+        this.llmCallRecorder = new V6LlmCallRecorder(llmCallLogService);
     }
 
     @Override
@@ -226,6 +237,11 @@ public class ObservabilityHook implements Hook {
             V6MdcScope.setPlannerInput(extractTaskSummary(event.getInputMessages()));
             if (sub != null) {
                 sub.setReasoningStartNanos(System.nanoTime());
+                if (llmCallRecorder.isEnabled()) {
+                    sub.setPendingReasoningSnapshot(llmCallRecorder.captureInput(
+                            round, false, agentName, event.getModelName(),
+                            event.getSystemMessage(), event.getInputMessages()));
+                }
                 Span parent = sub.span() != null ? sub.span() : state.rootSpan();
                 Span reasoningSpan = nextChildSpan(parent)
                         .name("Reasoning." + agentName + "#" + round)
@@ -247,6 +263,11 @@ public class ObservabilityHook implements Hook {
         V6MdcScope.setRound(round);
         V6MdcScope.setPlannerInput(extractTaskSummary(event.getInputMessages()));
         state.setReasoningStartNanos(System.nanoTime());
+        if (llmCallRecorder.isEnabled()) {
+            state.setPendingReasoningSnapshot(llmCallRecorder.captureInput(
+                    round, true, agentName, event.getModelName(),
+                    event.getSystemMessage(), event.getInputMessages()));
+        }
         state.resetRoundDispatch();
 
         Span reasoningSpan = nextChildSpan(state.rootSpan())
@@ -310,6 +331,11 @@ public class ObservabilityHook implements Hook {
         if (isRoot && hasToolCalls) {
             state.clearPreamble();
         }
+
+        V6LlmCallRecorder.ReasoningSnapshot snapshot = isRoot
+                ? state.takePendingReasoningSnapshot()
+                : (sub != null ? sub.takePendingReasoningSnapshot() : null);
+        llmCallRecorder.recordSuccess(snapshot, reasoningMsg, durationMs);
 
         int round = isRoot ? state.reasoningRounds() : (sub != null ? sub.reasoningRounds() : 0);
         log.info("[V6-Hook] PostReasoning | agent={} | round={} | action={} | tools={} | durationMs={} | inputTokens={} | outputTokens={}",
@@ -456,6 +482,7 @@ public class ObservabilityHook implements Hook {
             String runId = sub != null ? sub.runId() : "sub-unknown";
             int subRounds = sub != null ? sub.reasoningRounds() : 0;
             if (sub != null) {
+                sub.takePendingReasoningSnapshot();
                 Span danglingReasoning = sub.takeActiveReasoningSpan();
                 if (danglingReasoning != null) {
                     danglingReasoning.tag("success", "true");
@@ -490,6 +517,7 @@ public class ObservabilityHook implements Hook {
         }
 
         Span reasoningSpan = state.takeActiveReasoningSpan();
+        state.takePendingReasoningSnapshot();
         if (reasoningSpan != null) {
             reasoningSpan.tag("success", "true");
             reasoningSpan.end();
@@ -528,6 +556,10 @@ public class ObservabilityHook implements Hook {
             String runId = sub != null ? sub.runId() : "sub-unknown";
             int subRounds = sub != null ? sub.reasoningRounds() : 0;
             if (sub != null) {
+                llmCallRecorder.recordFailure(
+                        sub.takePendingReasoningSnapshot(),
+                        error,
+                        elapsedMs(sub.reasoningStartNanos() > 0 ? sub.reasoningStartNanos() : sub.startNanos()));
                 Span danglingReasoning = sub.takeActiveReasoningSpan();
                 if (danglingReasoning != null) {
                     if (error != null) {
@@ -562,6 +594,10 @@ public class ObservabilityHook implements Hook {
         }
 
         Span reasoningSpan = state.takeActiveReasoningSpan();
+        llmCallRecorder.recordFailure(
+                state.takePendingReasoningSnapshot(),
+                error,
+                elapsedMs(state.reasoningStartNanos() > 0 ? state.reasoningStartNanos() : state.callStartNanos()));
         if (reasoningSpan != null) {
             if (error != null) {
                 reasoningSpan.error(error);

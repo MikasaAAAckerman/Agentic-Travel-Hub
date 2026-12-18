@@ -4,6 +4,7 @@ import com.travel.aiagent.common.constant.AgentEventType;
 import com.travel.aiagent.common.domain.ChatHistoryDO;
 import com.travel.aiagent.common.metrics.AgentMetrics;
 import com.travel.aiagent.common.repository.ChatHistoryRepository;
+import com.travel.aiagent.common.service.LlmCallLogService;
 import com.travel.aiagent.common.session.AgentSessionRegistry;
 import com.travel.aiagent.v6.agent.TravelSubagentCatalog;
 import com.travel.aiagent.v6.config.AgentScopeModelFactory;
@@ -105,6 +106,7 @@ public class HarnessTravelEngine {
             @Autowired(required = false) AgentMetrics agentMetrics,
             @Autowired(required = false) AgentSessionRegistry agentSessionRegistry,
             @Autowired(required = false) ChatHistoryRepository chatHistoryRepository,
+            @Autowired(required = false) LlmCallLogService llmCallLogService,
             @Value("${agentscope.v6.workspace:}") String configuredWorkspace,
             @Value("${agentscope.v6.max-iters:" + DEFAULT_MAX_ITERS + "}") int maxIters) {
         this.modelFactory = Objects.requireNonNull(modelFactory, "modelFactory must not be null");
@@ -120,7 +122,9 @@ public class HarnessTravelEngine {
         this.observabilityHook = new ObservabilityHook(
                 tracer,
                 agentMetrics,
-                traceId -> agentSessionRegistry != null && agentSessionRegistry.isCancelled(traceId));
+                null,
+                traceId -> agentSessionRegistry != null && agentSessionRegistry.isCancelled(traceId),
+                llmCallLogService);
     }
 
     /**
@@ -135,6 +139,25 @@ public class HarnessTravelEngine {
             AgentMetrics agentMetrics,
             AgentSessionRegistry agentSessionRegistry,
             ChatHistoryRepository chatHistoryRepository,
+            Path workspaceRoot,
+            int maxIters) {
+        this(streamingModel, compactionModel, travelTaskToolAdapter, subagentCatalog,
+                tracer, agentMetrics, agentSessionRegistry, chatHistoryRepository, null, workspaceRoot, maxIters);
+    }
+
+    /**
+     * 单元测试重载构造函数：支持同时注入 {@link LlmCallLogService} 验证明细表落库。
+     */
+    public HarnessTravelEngine(
+            Model streamingModel,
+            Model compactionModel,
+            TravelTaskToolAdapter travelTaskToolAdapter,
+            TravelSubagentCatalog subagentCatalog,
+            Tracer tracer,
+            AgentMetrics agentMetrics,
+            AgentSessionRegistry agentSessionRegistry,
+            ChatHistoryRepository chatHistoryRepository,
+            LlmCallLogService llmCallLogService,
             Path workspaceRoot,
             int maxIters) {
         this.modelFactory = null;
@@ -152,7 +175,9 @@ public class HarnessTravelEngine {
         this.observabilityHook = new ObservabilityHook(
                 tracer,
                 agentMetrics,
-                traceId -> agentSessionRegistry != null && agentSessionRegistry.isCancelled(traceId));
+                null,
+                traceId -> agentSessionRegistry != null && agentSessionRegistry.isCancelled(traceId),
+                llmCallLogService);
     }
 
     /**

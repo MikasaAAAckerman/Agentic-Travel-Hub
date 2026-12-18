@@ -37,6 +37,7 @@ public final class ObservabilityRunState {
     private final AtomicBoolean subagentActivity = new AtomicBoolean(false);
     private final AtomicReference<Span> rootSpan = new AtomicReference<>();
     private final AtomicReference<Span> activeReasoningSpan = new AtomicReference<>();
+    private final AtomicReference<V6LlmCallRecorder.ReasoningSnapshot> pendingReasoningSnapshot = new AtomicReference<>();
     private final AtomicReference<Runnable> preambleClearCallback = new AtomicReference<>();
 
     private final AtomicLong subagentRunSeq = new AtomicLong(0L);
@@ -53,6 +54,7 @@ public final class ObservabilityRunState {
         private final AtomicInteger reasoningRounds = new AtomicInteger(0);
         private final AtomicLong reasoningStartNanos = new AtomicLong(0L);
         private final AtomicReference<Span> activeReasoningSpan = new AtomicReference<>();
+        private final AtomicReference<V6LlmCallRecorder.ReasoningSnapshot> pendingReasoningSnapshot = new AtomicReference<>();
 
         SubagentRun(String runId, String agentName, Span span, long startNanos) {
             this.runId = runId;
@@ -99,6 +101,14 @@ public final class ObservabilityRunState {
 
         Span takeActiveReasoningSpan() {
             return activeReasoningSpan.getAndSet(null);
+        }
+
+        void setPendingReasoningSnapshot(V6LlmCallRecorder.ReasoningSnapshot snapshot) {
+            pendingReasoningSnapshot.set(snapshot);
+        }
+
+        V6LlmCallRecorder.ReasoningSnapshot takePendingReasoningSnapshot() {
+            return pendingReasoningSnapshot.getAndSet(null);
         }
     }
 
@@ -241,6 +251,14 @@ public final class ObservabilityRunState {
 
     Span takeActiveReasoningSpan() {
         return activeReasoningSpan.getAndSet(null);
+    }
+
+    void setPendingReasoningSnapshot(V6LlmCallRecorder.ReasoningSnapshot snapshot) {
+        pendingReasoningSnapshot.set(snapshot);
+    }
+
+    V6LlmCallRecorder.ReasoningSnapshot takePendingReasoningSnapshot() {
+        return pendingReasoningSnapshot.getAndSet(null);
     }
 
     void pushPendingDispatchSpan(String targetAgentId, Span spawnSpan) {
