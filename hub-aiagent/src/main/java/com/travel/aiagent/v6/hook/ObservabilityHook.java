@@ -62,12 +62,6 @@ public class ObservabilityHook implements Hook {
             "wait_async_results"
     );
 
-    private static final Set<String> TASK_MUTATION_TOOLS = Set.of(
-            "replacePendingTasks",
-            "updateTravelTaskStatus",
-            "deleteTravelTask"
-    );
-
     private final Tracer tracer;
     private final AgentMetrics agentMetrics;
     private final ObservabilityRunState fallbackState;
@@ -239,7 +233,7 @@ public class ObservabilityHook implements Hook {
                 sub.setReasoningStartNanos(System.nanoTime());
                 if (llmCallRecorder.isEnabled()) {
                     sub.setPendingReasoningSnapshot(llmCallRecorder.captureInput(
-                            round, false, agentName, event.getModelName(),
+                            round, sub.runId(), agentName, event.getModelName(),
                             event.getSystemMessage(), event.getInputMessages()));
                 }
                 Span parent = sub.span() != null ? sub.span() : state.rootSpan();
@@ -265,7 +259,7 @@ public class ObservabilityHook implements Hook {
         state.setReasoningStartNanos(System.nanoTime());
         if (llmCallRecorder.isEnabled()) {
             state.setPendingReasoningSnapshot(llmCallRecorder.captureInput(
-                    round, true, agentName, event.getModelName(),
+                    round, "root", agentName, event.getModelName(),
                     event.getSystemMessage(), event.getInputMessages()));
         }
         state.resetRoundDispatch();
@@ -292,7 +286,7 @@ public class ObservabilityHook implements Hook {
         ObservabilityRunState.SubagentRun sub = isRoot ? null : state.getSubagentRun(agentInstanceKey(event));
         long startNanos = sub != null ? sub.reasoningStartNanos() : state.reasoningStartNanos();
         long durationMs = elapsedMs(startNanos);
-        if (agentMetrics != null) {
+        if (isRoot && agentMetrics != null) {
             agentMetrics.recordPlannerCall(durationMs);
         }
 
@@ -357,7 +351,7 @@ public class ObservabilityHook implements Hook {
         String agentName = agentName(event);
         ToolUseBlock toolUse = event.getToolUse();
         String toolName = toolUse != null ? safe(toolUse.getName()) : "unknown";
-        String callId = toolUse != null && toolUse.getId() != null ? toolUse.getId() : toolName + "-" + System.nanoTime();
+        String callId = toolUse != null && toolUse.getId() != null ? toolUse.getId() : toolName;
         Map<String, Object> input = toolUse != null ? toolUse.getInput() : Map.of();
 
         boolean isRoot = isRootAgent(agentName);
@@ -424,11 +418,13 @@ public class ObservabilityHook implements Hook {
         String toolName = toolUse != null ? safe(toolUse.getName()) : "unknown";
         String callId = toolUse != null && toolUse.getId() != null ? toolUse.getId() : toolName;
 
-        ObservabilityRunState.ActiveToolCall activeCall = state.takeToolCall(callId);
+        ObservabilityRunState.SubagentRun sub = isRootAgent(agentName) ? null : state.getSubagentRun(agentInstanceKey(event));
+        if (!isRootAgent(agentName) && sub == null) {
+            return; // 已退出专家的迟到回调不能消费主控或其他专家的工具记录
+        }
+        String runId = sub == null ? "root" : sub.runId();
+        ObservabilityRunState.ActiveToolCall activeCall = state.takeToolCall(runId, callId);
         long durationMs = activeCall != null ? elapsedMs(activeCall.startNanos()) : 0L;
-        String runId = activeCall != null
-                ? activeCall.subagentRunId()
-                : (isRootAgent(agentName) ? "root" : state.resolveSubagentRunId(agentInstanceKey(event)));
         boolean isOrchestratorControl = activeCall != null
                 ? activeCall.orchestratorControlTool()
                 : (isRootAgent(agentName) && ORCHESTRATOR_CONTROL_TOOLS.contains(toolName));
@@ -441,10 +437,6 @@ public class ObservabilityHook implements Hook {
             V6MdcScope.setSubAgentName(activeCall.dispatchTarget());
         }
         V6MdcScope.setWorkerConclusion(outputText);
-
-        if (isTravelTaskMutationSuccess(toolName, success, outputText)) {
-            state.markTasksMutated();
-        }
 
         if (agentMetrics != null) {
             agentMetrics.recordToolCall(durationMs, success);
@@ -482,6 +474,7 @@ public class ObservabilityHook implements Hook {
             String runId = sub != null ? sub.runId() : "sub-unknown";
             int subRounds = sub != null ? sub.reasoningRounds() : 0;
             if (sub != null) {
+                state.closeDanglingToolSpansForRun(sub.runId());
                 sub.takePendingReasoningSnapshot();
                 Span danglingReasoning = sub.takeActiveReasoningSpan();
                 if (danglingReasoning != null) {
@@ -556,6 +549,7 @@ public class ObservabilityHook implements Hook {
             String runId = sub != null ? sub.runId() : "sub-unknown";
             int subRounds = sub != null ? sub.reasoningRounds() : 0;
             if (sub != null) {
+                state.closeDanglingToolSpansForRun(sub.runId());
                 llmCallRecorder.recordFailure(
                         sub.takePendingReasoningSnapshot(),
                         error,
@@ -622,7 +616,7 @@ public class ObservabilityHook implements Hook {
     }
 
     private boolean isCancelled(ObservabilityRunState state) {
-        return cancellationChecker != null
+        return state.isCancelled() || cancellationChecker != null
                 && state.scope().traceId() != null
                 && cancellationChecker.test(state.scope().traceId());
     }
@@ -674,16 +668,6 @@ public class ObservabilityHook implements Hook {
         return state == null || (state != ToolResultState.ERROR
                 && state != ToolResultState.DENIED
                 && state != ToolResultState.INTERRUPTED);
-    }
-
-    private static boolean isTravelTaskMutationSuccess(String toolName, boolean toolOk, String outputText) {
-        if (!toolOk || !TASK_MUTATION_TOOLS.contains(toolName) || outputText == null) {
-            return false;
-        }
-        if ("replacePendingTasks".equals(toolName)) {
-            return outputText.contains("已替换当前窗口");
-        }
-        return outputText.contains("→");
     }
 
     private static String extractText(ToolResultBlock result) {

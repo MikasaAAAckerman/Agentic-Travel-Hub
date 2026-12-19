@@ -62,8 +62,8 @@ class ObservabilityHookTest {
     }
 
     @Test
-    @DisplayName("通过 Reactor Context 中的 RuntimeContext 追踪完整生命周期、Token 与任务变更")
-    void tracksLifecycleTokensAndTaskMutationViaRuntimeContext() {
+    @DisplayName("通过 RuntimeContext 追踪生命周期和 Token，不根据成功文案猜测行程是否变更")
+    void tracksLifecycleWithoutInferringMutationFromText() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         AgentMetrics metrics = new AgentMetrics(registry);
         ObservabilityHook hook = new ObservabilityHook(Tracer.NOOP, metrics);
@@ -109,7 +109,8 @@ class ObservabilityHookTest {
         assertThat(state.reasoningRounds()).isEqualTo(1);
         assertThat(state.inputTokens()).isEqualTo(120);
         assertThat(state.outputTokens()).isEqualTo(45);
-        assertThat(state.isTasksMutated()).isTrue();
+        assertThat(state.isTasksMutated()).isFalse();
+        assertThat(metrics.getPlannerDuration().count()).isEqualTo(1);
         assertThat(state.executedTools()).containsExactly("replacePendingTasks");
         assertThat(metrics.getActiveAgentCount().get()).isZero();
         assertThat(metrics.getToolCallTotal().count()).isEqualTo(1.0);
@@ -221,6 +222,7 @@ class ObservabilityHookTest {
         assertThat(metrics.getActiveAgentCount().get()).isEqualTo(1);
         assertThat(state.inputTokens()).isEqualTo(25);
         assertThat(state.outputTokens()).isEqualTo(10);
+        assertThat(metrics.getPlannerDuration().count()).isZero();
 
         hook.onEvent(new PostCallEvent(root, childMsg)).block();
         assertThat(metrics.getActiveAgentCount().get()).isZero();
@@ -236,6 +238,36 @@ class ObservabilityHookTest {
                     && "WeatherAgent".equals(evt.agent())
                     && Boolean.TRUE.equals(evt.success());
         });
+    }
+
+    @Test
+    @DisplayName("并行专家复用调用 ID 时，异常和正常收尾均只关闭自己的残留工具一次")
+    void closesOnlyOwnDanglingTools() {
+        ObservabilityRunState state = new ObservabilityRunState(
+                new TravelRunScope("u", "s", 1L, "trace"), null);
+        ObservabilityHook hook = new ObservabilityHook(Tracer.NOOP, null, state, id -> false);
+        Agent first = mock(Agent.class);
+        Agent second = mock(Agent.class);
+        when(first.getName()).thenReturn("WeatherAgent");
+        when(second.getName()).thenReturn("WeatherAgent");
+        Span a = mock(Span.class);
+        Span b = mock(Span.class);
+        hook.onEvent(new PreCallEvent(first, List.of())).block();
+        hook.onEvent(new PreCallEvent(second, List.of())).block();
+        state.putToolCall("same", a, 1, state.resolveSubagentRunId(
+                ObservabilityRunState.agentInstanceKey(first, first.getName())), false, null);
+        state.putToolCall("same", b, 1, state.resolveSubagentRunId(
+                ObservabilityRunState.agentInstanceKey(second, second.getName())), false, null);
+        hook.onEvent(new ErrorEvent(first, new RuntimeException("中断"))).block();
+        verify(a).tag("success", "false");
+        verify(a).end();
+        verify(b, times(0)).end();
+        hook.onEvent(new PostCallEvent(second, Msg.builder().role(MsgRole.ASSISTANT)
+                .content(TextBlock.builder().text("完成").build()).build())).block();
+        verify(b).end();
+        state.closeDanglingToolSpans();
+        verify(a).end();
+        verify(b).end();
     }
 
     @Test
@@ -494,6 +526,7 @@ class ObservabilityHookTest {
         assertThat(rootRow.getSessionId()).isEqualTo("s-log");
         assertThat(rootRow.getChatId()).isEqualTo(123L);
         assertThat(rootRow.getVersion()).isEqualTo("v6");
+        assertThat(rootRow.getParsedOutput()).contains("\"runId\":\"root\"");
         assertThat(rootRow.getCallType()).isEqualTo(LlmCallLog.CallType.PLANNER);
         assertThat(rootRow.getAgentName()).isEqualTo("travel-harness-v6");
         assertThat(rootRow.getSystemPrompt()).isEqualTo("你是总控专家");
@@ -506,6 +539,7 @@ class ObservabilityHookTest {
         LlmCallLog subRow = rows.get(1);
         assertThat(subRow.getCallType()).isEqualTo(LlmCallLog.CallType.WORKER);
         assertThat(subRow.getAgentName()).isEqualTo("WeatherAgent");
+        assertThat(subRow.getParsedOutput()).contains("\"runId\":\"sub-1\"");
         assertThat(subRow.getModelName()).hasSize(32);
         assertThat(subRow.getToolResults()).contains("weatherQueryTool").contains("阴天 15~20°C");
         assertThat(subRow.getHistoryContext()).contains("ASSISTANT");
@@ -516,6 +550,7 @@ class ObservabilityHookTest {
         assertThat(errRow.getCallType()).isEqualTo(LlmCallLog.CallType.WORKER);
         assertThat(errRow.getSuccess()).isFalse();
         assertThat(errRow.getErrorMessage()).isEqualTo("模型超时");
+        assertThat(errRow.getParsedOutput()).contains("\"runId\":\"sub-1\"");
 
         assertThat(registry.counter("llm_call_total",
                 "call_type", "PLANNER", "agent_name", "travel-harness-v6", "model_name", "deepseek-chat").count())

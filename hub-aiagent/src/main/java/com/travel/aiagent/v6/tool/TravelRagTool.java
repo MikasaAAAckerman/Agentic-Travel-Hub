@@ -1,6 +1,9 @@
 package com.travel.aiagent.v6.tool;
 
 import com.travel.aiagent.common.core.rag.PdfRagChannel;
+import com.travel.aiagent.v6.hook.V6MdcScope;
+import io.agentscope.core.agent.Agent;
+import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.tool.Tool;
 import io.agentscope.core.tool.ToolParam;
 import lombok.extern.slf4j.Slf4j;
@@ -20,6 +23,7 @@ import java.util.Map;
 public class TravelRagTool {
 
     private static final int DEFAULT_TOP_K = 5;
+    private static final String SEARCH = "searchTravelKnowledge";
 
     private final PdfRagChannel pdfRagChannel;
 
@@ -33,11 +37,19 @@ public class TravelRagTool {
     }
 
     @Tool(
-            name = "searchTravelKnowledge",
+            name = SEARCH,
             description = "检索本地旅行 PDF 攻略与资料库（含页码溯源）。当需要查询已导入的本地攻略、手册或专有资料时调用；若无结果再结合联网搜索工具。"
     )
     public String searchTravelKnowledge(
-            @ToolParam(name = "query", description = "检索关键词或问题，如'京都交通卡使用指南'") String query) {
+            @ToolParam(name = "query", description = "检索关键词或问题，如'京都交通卡使用指南'") String query,
+            RuntimeContext runtimeContext, Agent agent) {
+        // 将检索失败时的降级日志也纳入工具作用域。
+        try (V6MdcScope ignored = V6MdcScope.openForTool(runtimeContext, agent, SEARCH)) {
+            return searchTravelKnowledge(query);
+        }
+    }
+
+    public String searchTravelKnowledge(String query) {
         if (query == null || query.isBlank()) {
             return "检索失败：query 不能为空。";
         }

@@ -3,12 +3,19 @@ package com.travel.aiagent.v6.tool;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.travel.aiagent.task.TravelTaskReadExecutor;
 import com.travel.aiagent.task.TravelTaskRepository;
+import com.travel.aiagent.v6.hook.ObservabilityRunState;
+import io.agentscope.core.agent.Agent;
 import io.agentscope.core.agent.RuntimeContext;
+import io.agentscope.core.tool.ToolCallParam;
+import io.agentscope.core.tool.Toolkit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.MDC;
 
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -25,6 +32,8 @@ class TravelTaskToolAdapterTest {
     private TravelTaskReadExecutor readExecutor;
     private TravelTaskRepository repository;
     private TravelTaskToolAdapter adapter;
+    private final TravelRunScope scope = new TravelRunScope("user_a", "sess_1", 88L, "tr-88");
+    private final ObservabilityRunState state = new ObservabilityRunState(scope, ignored -> {});
 
     @BeforeEach
     void setUp() {
@@ -33,13 +42,60 @@ class TravelTaskToolAdapterTest {
         adapter = new TravelTaskToolAdapter(readExecutor, repository, new ObjectMapper());
     }
 
-    private static RuntimeContext scopeContext() {
-        TravelRunScope scope = new TravelRunScope("user_a", "sess_1", 88L, "tr-88");
+    private RuntimeContext scopeContext() {
         return RuntimeContext.builder()
                 .userId("user_a")
                 .sessionId("sess_1")
                 .put(TravelRunScope.class, scope)
+                .put(ObservabilityRunState.class, state)
                 .build();
+    }
+
+    @Test
+    @DisplayName("原生工具从框架注入专家与运行上下文，仅向模型公开 SQL 参数")
+    void nativeToolInjectsAgentAndContext() {
+        Toolkit toolkit = new Toolkit();
+        toolkit.registerTool(adapter);
+        var tool = toolkit.getTool("queryTravelTasks");
+        Map<?, ?> properties = (Map<?, ?>) tool.getParameters().get("properties");
+        assertThat(properties.keySet()).isEqualTo(java.util.Set.of("sql"));
+        Agent agent = mock(Agent.class);
+        when(agent.getName()).thenReturn("UserTravelTaskAgent");
+        AtomicReference<Map<String, String>> inside = new AtomicReference<>();
+        when(readExecutor.query("SELECT id", "user_a", "sess_1")).thenAnswer(invocation -> {
+            inside.set(MDC.getCopyOfContextMap());
+            return "无结果";
+        });
+        tool.callAsync(ToolCallParam.builder().agent(agent).runtimeContext(scopeContext())
+                .input(Map.of("sql", "SELECT id")).build()).block();
+        assertThat(inside.get()).containsEntry("traceId", "tr-88")
+                .containsEntry("agentName", "UserTravelTaskAgent")
+                .containsEntry("subAgentName", "UserTravelTaskAgent")
+                .containsEntry("toolNames", "queryTravelTasks");
+        assertThat(state.isTasksMutated()).isFalse();
+    }
+
+    @Test
+    @DisplayName("替换失败不刷新；成功清空草案即便新增零条也刷新")
+    void onlySuccessfulReplacementMarksMutation() {
+        when(repository.replacePending(eq("user_a"), eq("sess_1"), eq(88L), eq("tr-88"), anyList()))
+                .thenThrow(new IllegalStateException("事务失败")).thenReturn(0);
+        adapter.replacePendingTasks("[]", scopeContext());
+        assertThat(state.isTasksMutated()).isFalse();
+        adapter.replacePendingTasks("[]", scopeContext());
+        assertThat(state.isTasksMutated()).isTrue();
+    }
+
+    @Test
+    @DisplayName("只根据仓库结果类型判定修改成功，文案不影响刷新")
+    void updateUsesStructuredStatus() {
+        when(repository.changeStatus("user_a", "sess_1", 5L, null, "ACCEPTED"))
+                .thenReturn(new TravelTaskRepository.StatusChange("MISSING", "京都 → ACCEPTED", List.of()))
+                .thenReturn(new TravelTaskRepository.StatusChange("UPDATED", "操作完成", List.of()));
+        adapter.updateTravelTaskStatus("5", null, "ACCEPTED", scopeContext());
+        assertThat(state.isTasksMutated()).isFalse();
+        adapter.updateTravelTaskStatus("5", null, "ACCEPTED", scopeContext());
+        assertThat(state.isTasksMutated()).isTrue();
     }
 
     @Test
@@ -104,6 +160,7 @@ class TravelTaskToolAdapterTest {
         String result = adapter.updateTravelTaskStatus(null, "广州", "ACCEPTED", scopeContext());
 
         assertThat(result).contains("需要用户确认").contains("id=1").contains("id=2");
+        assertThat(state.isTasksMutated()).isFalse();
     }
 
     @Test
@@ -115,6 +172,7 @@ class TravelTaskToolAdapterTest {
         String result = adapter.deleteTravelTask("5", null, scopeContext());
 
         assertThat(result).contains("京都 → DELETED");
+        assertThat(state.isTasksMutated()).isTrue();
     }
 
     @Test

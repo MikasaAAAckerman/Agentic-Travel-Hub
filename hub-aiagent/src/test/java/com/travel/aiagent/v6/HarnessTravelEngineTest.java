@@ -11,10 +11,14 @@ import com.travel.aiagent.task.TravelTaskTools;
 import com.travel.aiagent.v6.agent.TravelSubagentCatalog;
 import com.travel.aiagent.v6.hook.V6ProgressEvent;
 import com.travel.aiagent.v6.tool.TravelTaskToolAdapter;
+import io.agentscope.core.agent.RuntimeContext;
+import io.agentscope.core.event.AgentEvent;
+import io.agentscope.core.event.TextBlockDeltaEvent;
 import io.agentscope.core.message.ContentBlock;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.TextBlock;
 import io.agentscope.core.message.ToolUseBlock;
+import io.agentscope.core.message.UserMessage;
 import io.agentscope.core.model.ChatResponse;
 import io.agentscope.core.model.ChatUsage;
 import io.agentscope.core.model.GenerateOptions;
@@ -28,20 +32,26 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.reactivestreams.Subscription;
 import reactor.core.publisher.Flux;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 @DisplayName("单测：HarnessTravelEngine 子专家编排、持久化记忆与行程信号")
@@ -349,6 +359,76 @@ class HarnessTravelEngineTest {
         assertThat(chatCalls.get(2)).anyMatch(t -> t != null && t.contains("第一轮想去奈良"));
         assertThat(chatCalls.get(3)).noneMatch(t -> t != null && t.contains("第一轮想去奈良"));
         assertThat(memoryFlushCalls.get()).isGreaterThanOrEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("内层订阅尚未绑定时停止，迟到的订阅被取消且只写一次取消终态")
+    void cancelsBeforeInnerSubscriptionBinds() {
+        AtomicReference<Subscription> outer = new AtomicReference<>();
+        AtomicInteger innerCancels = new AtomicInteger();
+        HarnessTravelEngine engine = engineWithEvents(Flux.defer(() -> {
+            outer.get().cancel();
+            return Flux.<AgentEvent>never().doOnCancel(innerCancels::incrementAndGet);
+        }));
+        List<String> frames = new ArrayList<>();
+        engine.executeStream("规划京都行程", "user_1", "sess_1", "tr-1")
+                .doOnSubscribe(outer::set).subscribe(frames::add);
+        assertThat(innerCancels.get()).isEqualTo(1);
+        assertThat(frames).isEmpty();
+        verifySingleClose("（用户已停止本次规划）", ChatHistoryDO.FinishReason.CANCELLED);
+    }
+
+    @Test
+    @DisplayName("首段正文触发下游取消，内层立即收到取消且不再输出结束标记")
+    void cancelsWhileReceivingFirstDelta() {
+        TextBlockDeltaEvent delta = mock(TextBlockDeltaEvent.class);
+        when(delta.getDelta()).thenReturn("第一段");
+        AtomicInteger innerCancels = new AtomicInteger();
+        HarnessTravelEngine engine = engineWithEvents(Flux.<AgentEvent>just(delta, delta)
+                .doOnCancel(innerCancels::incrementAndGet));
+        List<String> frames = engine.executeStream("规划京都行程", "user_1", "sess_1", "tr-1")
+                .take(1).collectList().block(Duration.ofSeconds(3));
+        assertThat(frames).containsExactly("第一段");
+        assertThat(innerCancels.get()).isEqualTo(1);
+        verifySingleClose("（用户已停止本次规划）", ChatHistoryDO.FinishReason.CANCELLED);
+    }
+
+    @Test
+    @DisplayName("正常完成已获终态，发送兜底正文时的重入取消不覆盖完成记录")
+    void completionWinsOverReentrantCancellation() {
+        HarnessTravelEngine engine = engineWithEvents(Flux.empty());
+        engine.executeStream("规划京都行程", "user_1", "sess_1", "tr-1")
+                .take(1).blockLast(Duration.ofSeconds(3));
+        verifySingleClose("", ChatHistoryDO.FinishReason.FINISH);
+    }
+
+    @Test
+    @DisplayName("订阅阶段同步失败时只写一次失败终态并传递异常")
+    void failureClosesRoundOnce() {
+        HarnessTravelEngine engine = engineWithEvents(Flux.defer(() -> {
+            throw new IllegalStateException("启动失败");
+        }));
+        assertThatThrownBy(() -> engine.executeStream("规划京都行程", "user_1", "sess_1", "tr-1")
+                .blockLast(Duration.ofSeconds(3))).isInstanceOf(IllegalStateException.class).hasMessage("启动失败");
+        verifySingleClose(null, ChatHistoryDO.FinishReason.FAILED);
+    }
+
+    private void verifySingleClose(String reply, String reason) {
+        verify(chatHistoryRepository).openRound("user_1", "sess_1", "tr-1", "规划京都行程");
+        verify(chatHistoryRepository).closeRound(100L, reply, reason, 0, 0);
+        verifyNoMoreInteractions(chatHistoryRepository);
+    }
+
+    private HarnessTravelEngine engineWithEvents(Flux<AgentEvent> events) {
+        HarnessAgent agent = mock(HarnessAgent.class);
+        when(agent.streamEvents(any(UserMessage.class), any(RuntimeContext.class))).thenReturn(events);
+        return new HarnessTravelEngine(staticModel("未调用"), null, toolAdapter, subagentCatalog,
+                Tracer.NOOP, agentMetrics, new AgentSessionRegistry(), chatHistoryRepository, tempWorkspace, 8) {
+            @Override
+            HarnessAgent getOrCreateAgent() {
+                return agent;
+            }
+        };
     }
 
     private static boolean isMemoryPrompt(List<String> texts) {

@@ -43,6 +43,8 @@ import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -122,6 +124,41 @@ class TravelAgentControllerV6Test {
         assertThat(sessionRegistry.remove("tr-stop-v6")).isNull();
         assertThat(received).isNotEmpty();
         assertThat(received.get(0)).contains("[V6 · AgentScope Harness]");
+    }
+
+    @Test
+    @DisplayName("首帧回调立即停止：取消句柄已注册，不再启动引擎")
+    void stopOnFirstFramePreventsStartup() {
+        UserContext.set(new UserAccount(9L, "tester", "测试"));
+        List<String> frames = controller.chatStreamV6("任务", "s", "fast")
+                .doOnNext(frame -> controller.stop("fast"))
+                .collectList().block(Duration.ofSeconds(3));
+        assertThat(frames).hasSize(1);
+        org.mockito.Mockito.verifyNoInteractions(v6Engine);
+        assertThat(sessionRegistry.remove("fast")).isNull();
+    }
+
+    @Test
+    @DisplayName("客户端断开和主动停止都取消引擎，重复请求不会覆盖原句柄")
+    void propagatesDisconnectAndStop() throws InterruptedException {
+        UserContext.set(new UserAccount(9L, "tester", "测试"));
+        for (String id : List.of("disconnect", "stop")) {
+            CountDownLatch started = new CountDownLatch(1);
+            CountDownLatch cancelled = new CountDownLatch(1);
+            when(v6Engine.executeStream("任务", "9", "s", id)).thenReturn(Flux.<String>never()
+                    .doOnCancel(cancelled::countDown).doOnRequest(n -> started.countDown()));
+            var subscription = controller.chatStreamV6("任务", "s", id).subscribe();
+            assertThat(started.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(controller.chatStreamV6("任务", "s", id).blockLast(Duration.ofSeconds(2)))
+                    .contains("重复");
+            if (id.equals("stop")) {
+                controller.stop(id);
+            } else {
+                subscription.dispose();
+            }
+            assertThat(cancelled.await(3, TimeUnit.SECONDS)).isTrue();
+            assertThat(sessionRegistry.remove(id)).isNull();
+        }
     }
 
     @Test

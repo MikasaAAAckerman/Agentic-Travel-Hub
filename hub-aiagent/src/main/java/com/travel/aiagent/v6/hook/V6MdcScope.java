@@ -103,7 +103,12 @@ public final class V6MdcScope implements AutoCloseable {
      * 从 AgentScope {@link ToolCallParam#getRuntimeContext()} 解析上下文，缺省时 fail-open 安全降级。
      */
     public static V6MdcScope openForTool(ToolCallParam param, String toolName) {
-        RuntimeContext runtimeContext = param != null ? param.getRuntimeContext() : null;
+        return openForTool(param != null ? param.getRuntimeContext() : null,
+                param != null ? param.getAgent() : null, toolName);
+    }
+
+    /** 原生工具由框架直接注入运行上下文和实际调用专家，与桥接工具共用相同的轮次解析及恢复逻辑。 */
+    public static V6MdcScope openForTool(RuntimeContext runtimeContext, Agent agent, String toolName) {
         TravelRunScope scope = resolveScopeSafely(runtimeContext);
         ObservabilityRunState runState = runtimeContext != null
                 ? runtimeContext.get(ObservabilityRunState.class)
@@ -111,7 +116,6 @@ public final class V6MdcScope implements AutoCloseable {
         if (scope == null && runState != null) {
             scope = runState.scope();
         }
-        Agent agent = param != null ? param.getAgent() : null;
         String agentName = agent != null && hasText(agent.getName()) ? agent.getName().trim() : ROOT_AGENT_NAME;
         boolean root = isRoot(agentName);
         String subAgentName = root ? null : agentName;

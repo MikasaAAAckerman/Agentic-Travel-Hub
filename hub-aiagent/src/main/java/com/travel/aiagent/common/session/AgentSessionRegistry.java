@@ -8,7 +8,7 @@ import reactor.core.publisher.Sinks;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 进行中的 Agent 会话注册表（v3 停止功能）—— traceId → AgentSession。
+ * 进行中的 Agent 会话注册表（v3 / v6 停止功能）—— traceId → AgentSession。
  *
  * <p>用户点「停止」时按 traceId 定位会话：置 cancelled 标志 + dispose 图执行订阅 + complete SSE sink。
  *
@@ -42,6 +42,16 @@ public class AgentSessionRegistry {
      */
     public AgentSession remove(String traceId) {
         return sessions.remove(traceId);
+    }
+
+    /** v6 先登记停止信号，同一执行标识不能抢占已有任务。 */
+    public boolean registerIfAbsent(String traceId, AgentSession session) {
+        return sessions.putIfAbsent(traceId, session) == null;
+    }
+
+    /** 旧订阅的迟到清理不得删除复用同一标识的新任务。 */
+    public void removeIfCurrent(String traceId, AgentSession expected) {
+        sessions.computeIfPresent(traceId, (key, current) -> current == expected ? null : current);
     }
 
     /**

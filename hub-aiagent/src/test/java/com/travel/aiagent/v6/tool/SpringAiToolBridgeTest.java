@@ -105,6 +105,35 @@ class SpringAiToolBridgeTest {
     }
 
     @Test
+    @DisplayName("原生知识库工具异常降级时保留专家链路并恢复外层 MDC")
+    void nativeRagRestoresMdcOnFailure() {
+        PdfRagChannel channel = mock(PdfRagChannel.class);
+        Agent agent = mock(Agent.class);
+        when(agent.getName()).thenReturn("EntertainmentAgent");
+        TravelRunScope scope = new TravelRunScope("u-rag", "s-rag", 7L, "tr-rag");
+        RuntimeContext context = RuntimeContext.builder().put(TravelRunScope.class, scope).build();
+        when(channel.retrieve("京都交通", 5)).thenAnswer(invocation -> {
+            assertThat(MDC.get("traceId")).isEqualTo("tr-rag");
+            assertThat(MDC.get("subAgentName")).isEqualTo("EntertainmentAgent");
+            assertThat(MDC.get("toolNames")).isEqualTo("searchTravelKnowledge");
+            throw new IllegalStateException("检索失败");
+        });
+        Map<String, String> previous = MDC.getCopyOfContextMap();
+        try {
+            MDC.put("traceId", "outer");
+            String result = new TravelRagTool(channel).searchTravelKnowledge("京都交通", context, agent);
+            assertThat(result).contains("暂不可用");
+            assertThat(MDC.get("traceId")).isEqualTo("outer");
+        } finally {
+            if (previous == null) {
+                MDC.clear();
+            } else {
+                MDC.setContextMap(previous);
+            }
+        }
+    }
+
+    @Test
     @DisplayName("SpringAiToolBridge 在 boundedElastic 工具线程自动桥接并在完成后清理 MDC")
     void bridgesAndRestoresMdcAcrossToolExecutionThread() {
         SpringAiToolBridge bridge = new SpringAiToolBridge(new ObjectMapper());

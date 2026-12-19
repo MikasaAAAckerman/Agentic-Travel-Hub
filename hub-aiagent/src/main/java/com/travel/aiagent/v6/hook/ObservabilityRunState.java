@@ -26,6 +26,7 @@ public final class ObservabilityRunState {
     private final TravelRunScope scope;
     private final Consumer<String> progressSink;
     private final AtomicBoolean tasksMutated = new AtomicBoolean(false);
+    private final AtomicBoolean cancelled = new AtomicBoolean(false);
     private final Set<String> executedTools = ConcurrentHashMap.newKeySet();
     private final AtomicInteger reasoningRounds = new AtomicInteger(0);
     private final AtomicInteger inputTokens = new AtomicInteger(0);
@@ -42,7 +43,9 @@ public final class ObservabilityRunState {
 
     private final AtomicLong subagentRunSeq = new AtomicLong(0L);
     private final ConcurrentHashMap<String, SubagentRun> activeSubagentRuns = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, ActiveToolCall> activeToolCalls = new ConcurrentHashMap<>();
+    // 不同专家的模型响应可能使用相同的工具调用 ID。
+    private record ToolKey(String runId, String callId) {}
+    private final ConcurrentHashMap<ToolKey, ActiveToolCall> activeToolCalls = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Deque<Span>> pendingDispatchSpans = new ConcurrentHashMap<>();
     private final Set<String> dispatchedAgentsInRound = Collections.synchronizedSet(new LinkedHashSet<>());
 
@@ -331,6 +334,15 @@ public final class ObservabilityRunState {
         return agentInstanceKey == null ? null : activeSubagentRuns.remove(agentInstanceKey);
     }
 
+    /** 注册表移除句柄后，运行中的 Hook 仍能看到取消状态。 */
+    public void markCancelled() {
+        cancelled.set(true);
+    }
+
+    boolean isCancelled() {
+        return cancelled.get();
+    }
+
     void putToolCall(String callId,
                      Span span,
                      long startNanos,
@@ -341,22 +353,27 @@ public final class ObservabilityRunState {
             return;
         }
         activeToolCalls.put(
-                callId,
+                new ToolKey(subagentRunId, callId),
                 new ActiveToolCall(span, startNanos, subagentRunId, orchestratorControlTool, dispatchTarget));
     }
 
-    ActiveToolCall takeToolCall(String callId) {
-        return callId == null ? null : activeToolCalls.remove(callId);
+    ActiveToolCall takeToolCall(String runId, String callId) {
+        return activeToolCalls.remove(new ToolKey(runId, callId));
     }
 
-    void closeDanglingToolSpans() {
-        for (String key : activeToolCalls.keySet()) {
-            ActiveToolCall entry = activeToolCalls.remove(key);
-            if (entry != null && entry.span() != null) {
+    /** 仅移除本次执行的未闭合工具；与正常回调竞争时只有移除成功者负责结束 Span。 */
+    void closeDanglingToolSpansForRun(String runId) {
+        activeToolCalls.forEach((key, entry) -> {
+            if ((runId == null || runId.equals(key.runId()))
+                    && activeToolCalls.remove(key, entry) && entry.span() != null) {
                 entry.span().tag("success", "false");
                 entry.span().end();
             }
-        }
+        });
+    }
+
+    void closeDanglingToolSpans() {
+        closeDanglingToolSpansForRun(null);
         pendingDispatchSpans.clear();
         for (String agentKey : activeSubagentRuns.keySet()) {
             SubagentRun run = activeSubagentRuns.remove(agentKey);

@@ -22,6 +22,11 @@ import java.util.Map;
 @Slf4j
 public class LlmCallLogService {
 
+    /** 旧版缺失用量时保留估算；只采信模型用量的调用方显式选择 PROVIDER_ONLY。 */
+    public enum TokenAccountingPolicy {
+        ESTIMATE_IF_MISSING, PROVIDER_ONLY
+    }
+
     private final LlmCallLogRepository llmCallLogRepository;
     private final LlmCallMetrics llmCallMetrics;
 
@@ -55,17 +60,28 @@ public class LlmCallLogService {
                            String toolCalls, String toolResults,
                            Long durationMs, boolean success, String errorMessage,
                            int promptTokens, int completionTokens) {
+        return recordCall(callType, agentName, modelName, version, systemPrompt, userInput, historyContext,
+                llmOutput, parsedOutput, toolCalls, toolResults, durationMs, success, errorMessage,
+                promptTokens, completionTokens, TokenAccountingPolicy.ESTIMATE_IF_MISSING);
+    }
+
+    /** 按调用方选择的口径统一落库和上报指标，避免通过版本号推断策略。 */
+    public Long recordCall(String callType, String agentName, String modelName, String version,
+                           String systemPrompt, String userInput, String historyContext,
+                           String llmOutput, String parsedOutput,
+                           String toolCalls, String toolResults,
+                           Long durationMs, boolean success, String errorMessage,
+                           int promptTokens, int completionTokens, TokenAccountingPolicy policy) {
 
         String traceId = AgentMDC.getTraceId();
 
-        // 能拿到真实 usage 就用真实值；拿不到（.entity() 路径）用估算兜底。
-        // 估算只服务于"要不要压缩"这类阈值判断，不用于计费。
-        int prompt = promptTokens > 0
-                ? promptTokens
-                : TokenEstimator.estimate(systemPrompt, userInput, historyContext, toolResults);
-        int completion = completionTokens > 0
-                ? completionTokens
-                : TokenEstimator.estimate(llmOutput, parsedOutput);
+        boolean estimate = policy == TokenAccountingPolicy.ESTIMATE_IF_MISSING;
+        int prompt = estimate && promptTokens <= 0
+                ? TokenEstimator.estimate(systemPrompt, userInput, historyContext, toolResults)
+                : Math.max(0, promptTokens);
+        int completion = estimate && completionTokens <= 0
+                ? TokenEstimator.estimate(llmOutput, parsedOutput)
+                : Math.max(0, completionTokens);
 
         LlmCallLog callLog = LlmCallLog.builder()
                 .traceId(traceId != null ? traceId : "unknown")

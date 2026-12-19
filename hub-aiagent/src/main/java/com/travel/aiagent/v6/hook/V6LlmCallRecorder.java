@@ -12,6 +12,7 @@ import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.model.ChatUsage;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -27,7 +28,8 @@ final class V6LlmCallRecorder {
 
     private static final String VERSION_V6 = "v6";
     private static final int MAX_CONTEXT_CHARS = 20_000;
-    private static final int MAX_TRACE_ID_LEN = 64;
+    private static final int MAX_ITEM_CHARS = 4_000;
+    private static final int MAX_TOOL_LABEL = 256;
     private static final int MAX_AGENT_NAME_LEN = 64;
     private static final int MAX_MODEL_NAME_LEN = 32;
 
@@ -36,6 +38,7 @@ final class V6LlmCallRecorder {
      */
     record ReasoningSnapshot(
             int round,
+            String runId,
             String callType,
             String agentName,
             String modelName,
@@ -60,26 +63,32 @@ final class V6LlmCallRecorder {
      * 在推理开始前抓取本轮真实输入上下文。
      */
     ReasoningSnapshot captureInput(int round,
-                                   boolean isRoot,
+                                   String runId,
                                    String agentName,
                                    String modelName,
                                    Msg systemMessage,
                                    List<Msg> inputMessages) {
-        String callType = isRoot ? LlmCallLog.CallType.PLANNER : LlmCallLog.CallType.WORKER;
+        String callType = "root".equals(runId) ? LlmCallLog.CallType.PLANNER : LlmCallLog.CallType.WORKER;
         String systemPrompt = extractSystemPrompt(systemMessage, inputMessages);
         List<Msg> nonSystem = filterNonSystemMessages(inputMessages);
-        String userInput = extractUserInput(nonSystem, round);
-        String historyContext = buildHistoryContext(nonSystem);
-        String toolResultsJson = extractTrailingToolResultsJson(nonSystem);
+        // 仅切分日志快照，绝不修改框架传入的消息和工具参数。
+        int toolStart = nonSystem.size();
+        while (toolStart > 0 && nonSystem.get(toolStart - 1).getRole() == MsgRole.TOOL) {
+            toolStart--;
+        }
+        int userIndex = findUserInput(nonSystem, toolStart);
+        String userInput = userIndex < 0 ? "[推理输入 round=" + round + "]"
+                : summarizeMsg(nonSystem.get(userIndex));
         return new ReasoningSnapshot(
                 round,
+                runId,
                 callType,
                 clipStrict(nonBlank(agentName, "unknown"), MAX_AGENT_NAME_LEN),
                 clipStrict(nonBlank(modelName, "unknown"), MAX_MODEL_NAME_LEN),
                 systemPrompt,
                 clip(userInput, MAX_CONTEXT_CHARS),
-                clip(historyContext, MAX_CONTEXT_CHARS),
-                clip(toolResultsJson, MAX_CONTEXT_CHARS)
+                buildHistoryContext(nonSystem, userIndex, toolStart),
+                extractTrailingToolResultsJson(nonSystem, toolStart)
         );
     }
 
@@ -104,16 +113,18 @@ final class V6LlmCallRecorder {
 
         Map<String, Object> parsed = new LinkedHashMap<>();
         parsed.put("round", snapshot.round());
+        parsed.put("runId", snapshot.runId());
         parsed.put("action", action);
         if (!toolNames.isEmpty()) {
             parsed.put("tools", toolNames);
         }
 
         ChatUsage usage = reasoningMsg != null ? reasoningMsg.getChatUsage() : null;
+        parsed.put("usageAvailable", usage != null);
         int promptTokens = usage != null ? Math.max(0, usage.getInputTokens()) : 0;
         int completionTokens = usage != null ? Math.max(0, usage.getOutputTokens()) : 0;
 
-        persistSafely(snapshot, llmOutput, JSON.toJSONString(parsed), toolCallsJson,
+        persistSafely(snapshot, clip(llmOutput, MAX_CONTEXT_CHARS), JSON.toJSONString(parsed), toolCallsJson,
                 Math.max(0L, durationMs), true, null, promptTokens, completionTokens);
     }
 
@@ -125,8 +136,9 @@ final class V6LlmCallRecorder {
             return;
         }
         String errorMessage = error != null ? nonBlank(error.getMessage(), error.getClass().getSimpleName()) : "未知推理异常";
-        persistSafely(snapshot, null, null, null,
-                Math.max(0L, durationMs), false, errorMessage, 0, 0);
+        String parsed = JSON.toJSONString(Map.of("round", snapshot.round(), "runId", snapshot.runId(), "usageAvailable", false));
+        persistSafely(snapshot, null, parsed, null,
+                Math.max(0L, durationMs), false, clip(errorMessage, MAX_CONTEXT_CHARS), 0, 0);
     }
 
     private void persistSafely(ReasoningSnapshot snapshot,
@@ -155,12 +167,13 @@ final class V6LlmCallRecorder {
                     success,
                     errorMessage,
                     promptTokens,
-                    completionTokens
+                    completionTokens,
+                    LlmCallLogService.TokenAccountingPolicy.PROVIDER_ONLY
             );
         } catch (Exception e) {
             // 明细表落库属于可观测增强，异常时降级打印日志，绝不拖垮主对话流
-            log.warn("[V6-LlmCallLog] 写入 llm_call_log 失败 | agent={} | round={} | traceLen={}",
-                    snapshot.agentName(), snapshot.round(), MAX_TRACE_ID_LEN, e);
+            log.warn("[V6-LlmCallLog] 写入 llm_call_log 失败 | agent={} | round={}",
+                    snapshot.agentName(), snapshot.round(), e);
         }
     }
 
@@ -192,93 +205,131 @@ final class V6LlmCallRecorder {
         return filtered;
     }
 
-    private static String extractUserInput(List<Msg> messages, int round) {
-        for (int i = messages.size() - 1; i >= 0; i--) {
+    private static int findUserInput(List<Msg> messages, int end) {
+        for (int i = end - 1; i >= 0; i--) {
             Msg msg = messages.get(i);
             if (msg.getRole() == MsgRole.USER && !safe(msg.getTextContent()).isBlank()) {
-                return msg.getTextContent().trim();
+                return i;
             }
         }
-        for (int i = messages.size() - 1; i >= 0; i--) {
-            String summary = summarizeMsg(messages.get(i));
-            if (!summary.isBlank()) {
-                return summary;
+        // 延续没有 USER 时的摘要兜底，但不把尾部工具结果当成用户请求。
+        for (int i = end - 1; i >= 0; i--) {
+            if (!summarizeMsg(messages.get(i)).isBlank()) {
+                return i;
             }
         }
-        // 表结构要求 user_input NOT NULL，无消息时写占位摘要避免插入报错
-        return "[推理输入 round=" + round + "]";
+        return -1;
     }
 
-    private static String buildHistoryContext(List<Msg> messages) {
-        if (messages.size() <= 1) {
-            return null;
-        }
-        List<Map<String, String>> entries = new ArrayList<>();
-        // 跳过最后一条作为当前轮次主输入的消息，仅保留前置多轮对话与工具交互脉络
-        for (int i = 0; i < messages.size() - 1; i++) {
+    private static String buildHistoryContext(List<Msg> messages, int userIndex, int end) {
+        JsonEntries entries = new JsonEntries();
+        // 从最近消息开始分配预算，按位置排除本次输入，保留历史中内容相同的提问。
+        for (int i = end - 1; i >= 0; i--) {
+            if (i == userIndex) {
+                continue;
+            }
             Msg msg = messages.get(i);
-            Map<String, String> item = new LinkedHashMap<>();
+            Map<String, Object> item = new LinkedHashMap<>();
             item.put("role", msg.getRole() != null ? msg.getRole().name() : "UNKNOWN");
-            item.put("content", summarizeMsg(msg));
-            entries.add(item);
-        }
-        return entries.isEmpty() ? null : JSON.toJSONString(entries);
-    }
-
-    /**
-     * 提取紧邻本轮推理前的工具执行结果（紧跟在最近一条 ASSISTANT 消息之后的所有 TOOL 消息）。
-     */
-    private static String extractTrailingToolResultsJson(List<Msg> messages) {
-        if (messages.isEmpty()) {
-            return null;
-        }
-        int start = 0;
-        for (int i = messages.size() - 1; i >= 0; i--) {
-            if (messages.get(i).getRole() == MsgRole.ASSISTANT) {
-                start = i + 1;
+            item.put("content", clip(summarizeMsg(msg), MAX_ITEM_CHARS));
+            if (!entries.add(item, true)) {
                 break;
             }
         }
-        List<Map<String, Object>> results = new ArrayList<>();
+        return entries.json();
+    }
+
+    /** 仅提取末尾连续的工具返回，之前轮次的工具消息仍属历史。 */
+    private static String extractTrailingToolResultsJson(List<Msg> messages, int start) {
+        JsonEntries results = new JsonEntries();
         for (int i = start; i < messages.size(); i++) {
             Msg msg = messages.get(i);
-            if (msg.getRole() != MsgRole.TOOL) {
+            List<ToolResultBlock> blocks = msg.getContentBlocks(ToolResultBlock.class);
+            if (blocks.isEmpty()) {
+                if (!results.add(Map.of("result", clip(summarizeMsg(msg), MAX_ITEM_CHARS)), false)) {
+                    break;
+                }
                 continue;
             }
-            for (ToolResultBlock block : msg.getContentBlocks(ToolResultBlock.class)) {
+            for (ToolResultBlock block : blocks) {
                 Map<String, Object> item = new LinkedHashMap<>();
-                item.put("id", safe(block.getId()));
-                item.put("name", safe(block.getName()));
+                item.put("id", clip(safe(block.getId()), MAX_TOOL_LABEL));
+                item.put("name", clip(safe(block.getName()), MAX_TOOL_LABEL));
                 if (block.getState() != null) {
                     item.put("state", block.getState().name());
                 }
-                item.put("result", extractToolResultText(block));
-                results.add(item);
+                item.put("result", clip(extractToolResultText(block), MAX_ITEM_CHARS));
+                if (!results.add(item, false)) {
+                    return results.json();
+                }
             }
         }
-        return results.isEmpty() ? null : JSON.toJSONString(results);
+        return results.json();
     }
 
     private static String serializeToolCalls(List<ToolUseBlock> toolUses, List<String> toolNames) {
         if (toolUses == null || toolUses.isEmpty()) {
             return null;
         }
-        List<Map<String, Object>> serialized = new ArrayList<>(toolUses.size());
+        JsonEntries serialized = new JsonEntries();
         for (ToolUseBlock use : toolUses) {
             if (use == null) {
                 continue;
             }
-            String name = safe(use.getName());
+            String name = clip(safe(use.getName()), MAX_TOOL_LABEL);
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", clip(safe(use.getId()), MAX_TOOL_LABEL));
+            item.put("name", name);
+            Object args = use.getInput() != null ? use.getInput() : Map.of();
+            String argsJson = JSON.toJSONString(args);
+            // 嵌套参数超限时保留有明确标识的预览对象，避免将半截 JSON 当作原始参数。
+            item.put("args", argsJson.length() <= MAX_ITEM_CHARS ? args
+                    : Map.of("truncated", true, "preview", clip(argsJson, MAX_ITEM_CHARS)));
+            if (!serialized.add(item, false)) {
+                break;
+            }
             if (!name.isBlank()) {
                 toolNames.add(name);
             }
-            Map<String, Object> item = new LinkedHashMap<>();
-            item.put("id", safe(use.getId()));
-            item.put("name", name);
-            item.put("args", use.getInput() != null ? use.getInput() : Map.of());
-            serialized.add(item);
         }
-        return serialized.isEmpty() ? null : JSON.toJSONString(serialized);
+        return serialized.json();
+    }
+
+    /** 按转义后的实际字符数计费，包含方括号和逗号，只拼接完整的 JSON 条目。 */
+    private static final class JsonEntries {
+        private final ArrayDeque<String> entries = new ArrayDeque<>();
+        private int remaining = MAX_CONTEXT_CHARS - 2;
+
+        boolean add(Map<String, Object> item, boolean prepend) {
+            String json = JSON.toJSONString(item);
+            // 控制字符转义后最多膨胀六倍；极端情况下缩减单项正文，仍保留元数据。
+            if (json.length() > MAX_CONTEXT_CHARS - 2) {
+                for (String key : List.of("content", "result")) {
+                    if (item.get(key) instanceof String text) {
+                        Map<String, Object> compact = new LinkedHashMap<>(item);
+                        compact.put(key, clip(text, MAX_ITEM_CHARS / 2));
+                        compact.put("truncated", true);
+                        json = JSON.toJSONString(compact);
+                        break;
+                    }
+                }
+            }
+            int cost = json.length() + (entries.isEmpty() ? 0 : 1);
+            if (cost > remaining) {
+                return false;
+            }
+            remaining -= cost;
+            if (prepend) {
+                entries.addFirst(json);
+            } else {
+                entries.addLast(json);
+            }
+            return true;
+        }
+
+        String json() {
+            return entries.isEmpty() ? null : "[" + String.join(",", entries) + "]";
+        }
     }
 
     private static String summarizeMsg(Msg msg) {
@@ -319,14 +370,16 @@ final class V6LlmCallRecorder {
         if (text == null || text.length() <= maxLen) {
             return text;
         }
-        return text.substring(0, maxLen) + "...(truncated " + text.length() + " chars)";
+        String suffix = "...(truncated " + text.length() + " chars)";
+        return clipStrict(text, maxLen - suffix.length()) + suffix;
     }
 
     private static String clipStrict(String text, int maxLen) {
         if (text == null || text.length() <= maxLen) {
             return text;
         }
-        return text.substring(0, maxLen);
+        int end = Character.isHighSurrogate(text.charAt(maxLen - 1)) ? maxLen - 1 : maxLen;
+        return text.substring(0, end);
     }
 
     private static String nonBlank(String value, String fallback) {

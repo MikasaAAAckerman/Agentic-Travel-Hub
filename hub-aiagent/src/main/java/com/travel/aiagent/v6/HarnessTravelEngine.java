@@ -33,16 +33,15 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-import reactor.core.Disposable;
+import reactor.core.publisher.BaseSubscriber;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.FluxSink;
 
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.format.TextStyle;
 import java.util.Locale;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 基于 AgentScope {@link HarnessAgent} 的 v6 旅行规划引擎。
@@ -192,6 +191,9 @@ public class HarnessTravelEngine {
                 : traceId.trim();
 
         return Flux.create(sink -> {
+            if (sink.isCancelled()) {
+                return;
+            }
             HarnessAgent agent = getOrCreateAgent();
             Long chatId;
             try (V6MdcScope ignored = V6MdcScope.open(
@@ -200,110 +202,31 @@ public class HarnessTravelEngine {
                 chatId = openRoundSafely(userId, sessionId, effectiveTraceId, prompt);
             }
             TravelRunScope scope = new TravelRunScope(userId, sessionId, chatId, effectiveTraceId);
-            ObservabilityRunState runState = new ObservabilityRunState(scope, sink::next);
-
-            RuntimeContext runtimeContext = RuntimeContext.builder()
-                    .userId(userId)
-                    .sessionId(sessionId)
-                    .put(TravelRunScope.class, scope)
-                    .put(ObservabilityRunState.class, runState)
-                    .put("chatId", chatId)
-                    .put("traceId", effectiveTraceId)
-                    .put(AgentSpawnTool.CTX_FORCE_SYNC, Boolean.TRUE)
-                    .put(AgentSpawnTool.CTX_FORCE_SYNC_TIMEOUT_SECONDS, 120)
-                    .build();
-
-            AtomicBoolean bannerEmitted = new AtomicBoolean(false);
-            AtomicBoolean cancelledByStream = new AtomicBoolean(false);
-            AtomicBoolean completedOrErrored = new AtomicBoolean(false);
-            StringBuilder streamedText = new StringBuilder();
-            AtomicReference<String> finalResultText = new AtomicReference<>("");
-            runState.onPreambleCleared(() -> {
-                synchronized (streamedText) {
-                    streamedText.setLength(0);
-                }
-            });
-
-            try (V6MdcScope ignored = V6MdcScope.open(
-                    scope, ROOT_AGENT_NAME, null, 0, AgentEventType.ORCHESTRATOR_ROUND.getType())) {
-                log.info("[V6] HarnessAgent 开始执行 | traceId={} | userId={} | sessionId={} | chatId={}",
-                        effectiveTraceId, userId, sessionId, chatId);
+            RoundSubscriber round = new RoundSubscriber(scope, sink);
+            // 先绑定取消回调。即使此时尚未收到内层 onSubscribe，BaseSubscriber 也会取消迟到的订阅。
+            sink.onCancel(round::stop);
+            if (sink.isCancelled() || isCancelled(effectiveTraceId)) {
+                round.stop();
+                return;
             }
-
-            UserMessage turnMessage = buildTurnUserMessage(prompt, chatId);
-            Disposable innerSubscription = agent.streamEvents(turnMessage, runtimeContext)
-                    .subscribe(
-                            event -> onAgentEvent(event, sink::next, streamedText, finalResultText),
-                            error -> {
-                                completedOrErrored.set(true);
-                                try (V6MdcScope ignored = V6MdcScope.open(
-                                        runState, ROOT_AGENT_NAME, AgentEventType.ERROR.getType())) {
-                                    log.error("[V6] HarnessAgent 执行异常 | traceId={}", effectiveTraceId, error);
-                                    closeRoundSafely(chatId, null, ChatHistoryDO.FinishReason.FAILED, runState);
-                                }
-                                removeSessionSafely(effectiveTraceId);
-                                sink.error(error);
-                            },
-                            () -> {
-                                completedOrErrored.set(true);
-                                boolean cancelled = cancelledByStream.get() || isCancelled(effectiveTraceId);
-                                String finalText = finalResultText.get();
-                                if (!cancelled) {
-                                    boolean emptyStreamed;
-                                    synchronized (streamedText) {
-                                        emptyStreamed = streamedText.isEmpty();
-                                    }
-                                    if (emptyStreamed) {
-                                        String body = (finalText != null && !finalText.isBlank())
-                                                ? finalText
-                                                : "抱歉，本次未生成有效回复，请稍后重试。";
-                                        sink.next(body);
-                                    }
-                                    if (bannerEmitted.compareAndSet(false, true)) {
-                                        sink.next(FINAL_BANNER);
-                                    }
-                                    if (runState.isTasksMutated()) {
-                                        sink.next(SSE_TASKS_UPDATED_SIGNAL);
-                                    }
-                                }
-
-                                String reply;
-                                synchronized (streamedText) {
-                                    reply = cancelled
-                                            ? "（用户已停止本次规划）"
-                                            : (!streamedText.isEmpty() ? streamedText.toString() : finalText);
-                                }
-                                String finishReason = cancelled
-                                        ? ChatHistoryDO.FinishReason.CANCELLED
-                                        : ChatHistoryDO.FinishReason.FINISH;
-                                try (V6MdcScope ignored = V6MdcScope.open(
-                                        runState, ROOT_AGENT_NAME, AgentEventType.ORCHESTRATOR_FINISH.getType())) {
-                                    closeRoundSafely(chatId, reply, finishReason, runState);
-                                }
-                                removeSessionSafely(effectiveTraceId);
-                                sink.complete();
-                            });
-
-            sink.onCancel(() -> {
-                cancelledByStream.set(true);
-                if (!completedOrErrored.get() && agentMetrics != null) {
-                    agentMetrics.recordAgentStop();
-                }
+            Flux.<AgentEvent>defer(() -> {
+                RuntimeContext runtimeContext = RuntimeContext.builder()
+                        .userId(userId)
+                        .sessionId(sessionId)
+                        .put(TravelRunScope.class, scope)
+                        .put(ObservabilityRunState.class, round.runState)
+                        .put("chatId", chatId)
+                        .put("traceId", effectiveTraceId)
+                        .put(AgentSpawnTool.CTX_FORCE_SYNC, Boolean.TRUE)
+                        .put(AgentSpawnTool.CTX_FORCE_SYNC_TIMEOUT_SECONDS, 120)
+                        .build();
                 try (V6MdcScope ignored = V6MdcScope.open(
-                        runState, ROOT_AGENT_NAME, AgentEventType.ORCHESTRATOR_FINISH.getType())) {
-                    closeRoundSafely(chatId, "（用户已停止本次规划）", ChatHistoryDO.FinishReason.CANCELLED, runState);
+                        scope, ROOT_AGENT_NAME, null, 0, AgentEventType.ORCHESTRATOR_ROUND.getType())) {
+                    log.info("[V6] HarnessAgent 开始执行 | traceId={} | userId={} | sessionId={} | chatId={}",
+                            effectiveTraceId, userId, sessionId, chatId);
                 }
-                removeSessionSafely(effectiveTraceId);
-                if (!innerSubscription.isDisposed()) {
-                    innerSubscription.dispose();
-                }
-            });
-
-            sink.onDispose(() -> {
-                if (!innerSubscription.isDisposed()) {
-                    innerSubscription.dispose();
-                }
-            });
+                return agent.streamEvents(buildTurnUserMessage(prompt, chatId), runtimeContext);
+            }).subscribe(round);
         });
     }
 
@@ -392,35 +315,131 @@ public class HarnessTravelEngine {
         return new UserMessage(meta + "\n" + prompt);
     }
 
-    private static void onAgentEvent(AgentEvent event,
-                                     java.util.function.Consumer<String> emitter,
-                                     StringBuilder streamedText,
-                                     AtomicReference<String> finalResultText) {
-        String source = event.getSource();
-        boolean isRoot = source == null || source.isBlank() || ROOT_AGENT_NAME.equals(source);
+    /** 单次订阅独占一轮状态。正文修改与终态竞争共用同一把锁，落库和取消上游在锁外执行。 */
+    private final class RoundSubscriber extends BaseSubscriber<AgentEvent> {
+        private final TravelRunScope scope;
+        private final FluxSink<String> sink;
+        private final ObservabilityRunState runState;
+        private final StringBuilder streamedText = new StringBuilder();
+        private String finalText = "";
+        private volatile boolean terminated;
 
-        if (event instanceof TextBlockDeltaEvent delta) {
-            if (!isRoot) {
+        RoundSubscriber(TravelRunScope scope, FluxSink<String> sink) {
+            this.scope = scope;
+            this.sink = sink;
+            this.runState = new ObservabilityRunState(scope, this::emit);
+            runState.onPreambleCleared(this::clearPreamble);
+        }
+
+        private synchronized void clearPreamble() {
+            if (!terminated) {
+                streamedText.setLength(0);
+            }
+        }
+
+        private void emit(String frame) {
+            if (!terminated && !sink.isCancelled()) {
+                sink.next(frame);
+            }
+        }
+
+        @Override
+        protected void hookOnNext(AgentEvent event) {
+            if (terminated || sink.isCancelled()) {
                 return;
             }
-            String chunk = delta.getDelta();
-            if (chunk != null && !chunk.isEmpty()) {
-                synchronized (streamedText) {
-                    streamedText.append(chunk);
+            String source = event.getSource();
+            if (source != null && !source.isBlank() && !ROOT_AGENT_NAME.equals(source)) {
+                return;
+            }
+            if (event instanceof TextBlockDeltaEvent delta) {
+                String chunk = delta.getDelta();
+                if (chunk != null && !chunk.isEmpty()) {
+                    synchronized (this) {
+                        if (terminated) {
+                            return;
+                        }
+                        streamedText.append(chunk);
+                    }
+                    // 下游可能在收到首段文本时同步取消，不能持锁调用外部回调。
+                    emit(chunk);
                 }
-                emitter.accept(chunk);
+            } else if (event instanceof AgentResultEvent resultEvent) {
+                Msg result = resultEvent.getResult();
+                if (result != null && result.getTextContent() != null) {
+                    synchronized (this) {
+                        if (!terminated) {
+                            finalText = result.getTextContent();
+                        }
+                    }
+                }
+            } else if (event instanceof ExceedMaxItersEvent) {
+                emit("🔄 已达到最大推理轮次，正在整理当前结果...\n");
             }
-            return;
         }
-        if (event instanceof AgentResultEvent resultEvent && isRoot) {
-            Msg result = resultEvent.getResult();
-            if (result != null && result.getTextContent() != null) {
-                finalResultText.set(result.getTextContent());
+
+        private synchronized boolean claimTerminal() {
+            if (terminated) {
+                return false;
             }
-            return;
+            terminated = true;
+            return true;
         }
-        if (event instanceof ExceedMaxItersEvent && isRoot) {
-            emitter.accept("🔄 已达到最大推理轮次，正在整理当前结果...\n");
+
+        void stop() {
+            if (!claimTerminal()) {
+                return;
+            }
+            runState.markCancelled();
+            cancel();
+            try (V6MdcScope ignored = V6MdcScope.open(
+                    runState, ROOT_AGENT_NAME, AgentEventType.ORCHESTRATOR_FINISH.getType())) {
+                closeRoundSafely(scope.chatId(), "（用户已停止本次规划）", ChatHistoryDO.FinishReason.CANCELLED, runState);
+                if (agentMetrics != null) {
+                    agentMetrics.recordAgentStop();
+                }
+            }
+            sink.complete();
+        }
+
+        @Override
+        protected void hookOnError(Throwable error) {
+            if (sink.isCancelled() || isCancelled(scope.traceId())) {
+                stop();
+                return;
+            }
+            if (!claimTerminal()) {
+                return;
+            }
+            try (V6MdcScope ignored = V6MdcScope.open(runState, ROOT_AGENT_NAME, AgentEventType.ERROR.getType())) {
+                log.error("[V6] HarnessAgent 执行异常 | traceId={}", scope.traceId(), error);
+                closeRoundSafely(scope.chatId(), null, ChatHistoryDO.FinishReason.FAILED, runState);
+            }
+            sink.error(error);
+        }
+
+        @Override
+        protected void hookOnComplete() {
+            if (sink.isCancelled() || isCancelled(scope.traceId())) {
+                stop();
+                return;
+            }
+            if (!claimTerminal()) {
+                return;
+            }
+            String reply = streamedText.isEmpty() ? finalText : streamedText.toString();
+            try (V6MdcScope ignored = V6MdcScope.open(
+                    runState, ROOT_AGENT_NAME, AgentEventType.ORCHESTRATOR_FINISH.getType())) {
+                closeRoundSafely(scope.chatId(), reply, ChatHistoryDO.FinishReason.FINISH, runState);
+            }
+            if (streamedText.isEmpty()) {
+                sink.next(reply.isBlank() ? "抱歉，本次未生成有效回复，请稍后重试。" : reply);
+            }
+            sink.next(FINAL_BANNER);
+            if (runState.isTasksMutated()) {
+                sink.next(SSE_TASKS_UPDATED_SIGNAL);
+            }
+            sink.complete();
         }
     }
 
@@ -449,12 +468,6 @@ public class HarnessTravelEngine {
 
     private boolean isCancelled(String traceId) {
         return agentSessionRegistry != null && agentSessionRegistry.isCancelled(traceId);
-    }
-
-    private void removeSessionSafely(String traceId) {
-        if (agentSessionRegistry != null && traceId != null) {
-            agentSessionRegistry.remove(traceId);
-        }
     }
 
     private static Path resolveWorkspace(String configured) {

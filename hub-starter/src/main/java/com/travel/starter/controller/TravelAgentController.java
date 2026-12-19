@@ -243,35 +243,39 @@ public class TravelAgentController {
                 ? "tr-" + userId + "-" + System.currentTimeMillis()
                 : traceId.trim();
 
-        Sinks.Many<String> sink = Sinks.many().unicast().onBackpressureBuffer();
-        sink.tryEmitNext("✨ [V6 · AgentScope Harness] 收到任务，红豆调度规划引擎中喵！\n\n");
-
-        try (V6MdcScope ignored = V6MdcScope.open(
-                streamTraceId, userId, sessionId, null,
-                HarnessTravelEngine.ROOT_AGENT_NAME, null, null,
-                AgentEventType.ORCHESTRATOR_ROUND.getType())) {
-            log.info("[V6] 收到请求 | userId={} | sessionId={} | traceId={}", userId, sessionId, streamTraceId);
-            Disposable disposable = v6Engine.executeStream(prompt, userId, sessionId, streamTraceId)
-                    .doOnNext(sink::tryEmitNext)
-                    .doOnComplete(sink::tryEmitComplete)
-                    .doOnError(e -> {
+        return Flux.defer(() -> {
+            // v6 直接返回引擎流，不再手动订阅转发。停止信号会保留订阅前的完成事件。
+            Sinks.Many<String> stopSignal = Sinks.many().unicast().onBackpressureBuffer();
+            AgentSession session = new AgentSession(stopSignal::tryEmitComplete, stopSignal);
+            if (!agentSessionRegistry.registerIfAbsent(streamTraceId, session)) {
+                return Flux.just("该请求正在执行，请勿重复发送。");
+            }
+            return Flux.defer(() -> {
+                        if (session.getCancelled().get()) {
+                            return Flux.<String>empty();
+                        }
+                        try (V6MdcScope ignored = V6MdcScope.open(
+                                streamTraceId, userId, sessionId, null,
+                                HarnessTravelEngine.ROOT_AGENT_NAME, null, null,
+                                AgentEventType.ORCHESTRATOR_ROUND.getType())) {
+                            log.info("[V6] 收到请求 | userId={} | sessionId={} | traceId={}", userId, sessionId, streamTraceId);
+                            return v6Engine.executeStream(prompt, userId, sessionId, streamTraceId);
+                        }
+                    })
+                    .subscribeOn(Schedulers.boundedElastic())
+                    .onErrorResume(e -> {
                         try (V6MdcScope errMdc = V6MdcScope.open(
                                 streamTraceId, userId, sessionId, null,
                                 HarnessTravelEngine.ROOT_AGENT_NAME, null, null,
                                 AgentEventType.ERROR.getType())) {
                             log.error("[V6] 接口异常 | traceId={}", streamTraceId, e);
                         }
-                        sink.tryEmitNext("系统爆炸了！" + e.getMessage());
-                        sink.tryEmitComplete();
+                        return Flux.just("系统爆炸了！" + e.getMessage());
                     })
-                    .subscribeOn(Schedulers.boundedElastic())
-                    .subscribe();
-
-            agentSessionRegistry.register(streamTraceId, disposable, sink);
-            log.info("[V6] 会话已注册，可停止 | traceId={}", streamTraceId);
-        }
-
-        return sink.asFlux();
+                    .startWith("✨ [V6 · AgentScope Harness] 收到任务，红豆调度规划引擎中喵！\n\n")
+                    .takeUntilOther(stopSignal.asFlux())
+                    .doFinally(signal -> agentSessionRegistry.removeIfCurrent(streamTraceId, session));
+        });
     }
 
     // ═══════════════════════════════════════
@@ -279,7 +283,7 @@ public class TravelAgentController {
     // ═══════════════════════════════════════
 
     /**
-     * 停止一个进行中的 v3 会话。
+     * 停止进行中的 v3 / v6 会话。v6 的停止信号通过 takeUntilOther 取消上游。
      *
      * <p>协作式取消三层机制：
      * <ol>
