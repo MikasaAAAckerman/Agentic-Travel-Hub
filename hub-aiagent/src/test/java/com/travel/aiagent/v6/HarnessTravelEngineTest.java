@@ -18,7 +18,6 @@ import io.agentscope.core.message.ContentBlock;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.TextBlock;
 import io.agentscope.core.message.ToolUseBlock;
-import io.agentscope.core.message.UserMessage;
 import io.agentscope.core.model.ChatResponse;
 import io.agentscope.core.model.ChatUsage;
 import io.agentscope.core.model.GenerateOptions;
@@ -90,16 +89,16 @@ class HarnessTravelEngineTest {
     }
 
     @Test
-    @DisplayName("HarnessAgent 禁用 Coding 工具，启用记忆/子专家工具，并注册 6 大垂直子专家")
-    void disablesDangerToolsAndRegistersMemoryAndSixSubagents() {
+    @DisplayName("主控只允许新派发，不开放本地记忆工具，保留六位专家")
+    void disablesLocalMemoryAndRegistersSixSubagents() {
         Model stubModel = staticModel("你好！");
         HarnessTravelEngine engine = newEngine(stubModel, stubModel);
 
         HarnessAgent agent = engine.getOrCreateAgent();
         Set<String> parentToolNames = agent.getDelegate().getToolkit().getToolNames();
 
-        assertThat(parentToolNames).contains(
-                "agent_spawn",
+        assertThat(parentToolNames).contains("agent_spawn");
+        assertThat(parentToolNames).doesNotContain(
                 "agent_send",
                 "memory_search",
                 "memory_get",
@@ -320,8 +319,8 @@ class HarnessTravelEngineTest {
     }
 
     @Test
-    @DisplayName("持久化会话状态在同一 workspace 重建引擎后仍可恢复同 user+session 记忆且与其他窗口隔离")
-    void persistsMemoryAcrossEngineRecreationsPerUserAndSession() {
+    @DisplayName("业务历史不可用时，即便复用工作区也不从本地恢复历史或提取记忆")
+    void ignoresLocalMemoryAcrossEngineRecreations() {
         List<List<String>> chatCalls = new ArrayList<>();
         AtomicInteger memoryFlushCalls = new AtomicInteger(0);
         Model recordingModel = new Model() {
@@ -356,9 +355,9 @@ class HarnessTravelEngineTest {
 
         assertThat(chatCalls).hasSize(4);
         assertThat(chatCalls.get(1)).noneMatch(t -> t != null && t.contains("第一轮想去奈良"));
-        assertThat(chatCalls.get(2)).anyMatch(t -> t != null && t.contains("第一轮想去奈良"));
+        assertThat(chatCalls.get(2)).noneMatch(t -> t != null && t.contains("第一轮想去奈良"));
         assertThat(chatCalls.get(3)).noneMatch(t -> t != null && t.contains("第一轮想去奈良"));
-        assertThat(memoryFlushCalls.get()).isGreaterThanOrEqualTo(1);
+        assertThat(memoryFlushCalls.get()).isZero();
     }
 
     @Test
@@ -421,7 +420,7 @@ class HarnessTravelEngineTest {
 
     private HarnessTravelEngine engineWithEvents(Flux<AgentEvent> events) {
         HarnessAgent agent = mock(HarnessAgent.class);
-        when(agent.streamEvents(any(UserMessage.class), any(RuntimeContext.class))).thenReturn(events);
+        when(agent.streamEvents(org.mockito.ArgumentMatchers.<Msg>anyList(), any(RuntimeContext.class))).thenReturn(events);
         return new HarnessTravelEngine(staticModel("未调用"), null, toolAdapter, subagentCatalog,
                 Tracer.NOOP, agentMetrics, new AgentSessionRegistry(), chatHistoryRepository, tempWorkspace, 8) {
             @Override

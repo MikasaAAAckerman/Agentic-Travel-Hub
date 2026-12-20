@@ -2,6 +2,7 @@ package com.travel.aiagent.v6;
 
 import com.travel.aiagent.common.constant.AgentEventType;
 import com.travel.aiagent.common.domain.ChatHistoryDO;
+import com.travel.aiagent.common.memory.ChatCompactionService;
 import com.travel.aiagent.common.metrics.AgentMetrics;
 import com.travel.aiagent.common.repository.ChatHistoryRepository;
 import com.travel.aiagent.common.service.LlmCallLogService;
@@ -19,12 +20,12 @@ import io.agentscope.core.event.AgentResultEvent;
 import io.agentscope.core.event.ExceedMaxItersEvent;
 import io.agentscope.core.event.TextBlockDeltaEvent;
 import io.agentscope.core.message.Msg;
+import io.agentscope.core.message.MsgRole;
 import io.agentscope.core.message.UserMessage;
 import io.agentscope.core.model.Model;
-import io.agentscope.core.state.JsonFileAgentStateStore;
+import io.agentscope.core.state.InMemoryAgentStateStore;
 import io.agentscope.core.tool.Toolkit;
 import io.agentscope.harness.agent.HarnessAgent;
-import io.agentscope.harness.agent.memory.MemoryConfig;
 import io.agentscope.harness.agent.memory.compaction.CompactionConfig;
 import io.agentscope.harness.agent.tool.AgentSpawnTool;
 import io.micrometer.tracing.Tracer;
@@ -36,12 +37,16 @@ import org.springframework.stereotype.Service;
 import reactor.core.publisher.BaseSubscriber;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.FluxSink;
+import reactor.core.scheduler.Schedulers;
 
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.format.TextStyle;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.UUID;
 
 /**
  * 基于 AgentScope {@link HarnessAgent} 的 v6 旅行规划引擎。
@@ -80,6 +85,8 @@ public class HarnessTravelEngine {
             2. 所有 agent_spawn 都会同步等待子专家完成并返回结果，委派时请明确附带根据当前系统时间推算的具体目标日期（YYYY-MM-DD）及星期。
             3. 如果只是普通旅行问答或纯规划讨论且用户未要求保存清单，不要擅自派发 UserTravelTaskAgent 修改写库。
             4. 需要把最终定稿写入行程清单时，务必等其他领域专家结果汇总齐全后，再把完整定稿明细交给 UserTravelTaskAgent 落库。
+            5. 历史摘要仅供理解背景，以用户最新明确的更正为准。子专家看不到对话历史，只向其提供独立完整的任务和相关事实、约束，禁止转发整段历史。
+            6. 专家返回 CLARIFY 时先核对已有信息。能补全时用 agent_spawn 重新派发完整任务，不指定 label；仍缺信息则只向用户询问缺项，不要重复派发相同的模糊任务。
             """;
 
     private final AgentScopeModelFactory modelFactory;
@@ -91,6 +98,8 @@ public class HarnessTravelEngine {
     private final AgentMetrics agentMetrics;
     private final AgentSessionRegistry agentSessionRegistry;
     private final ChatHistoryRepository chatHistoryRepository;
+    private final ChatCompactionService chatCompactionService;
+    private final InMemoryAgentStateStore workingState = new InMemoryAgentStateStore();
     private final Path workspaceRoot;
     private final int maxIters;
 
@@ -106,6 +115,7 @@ public class HarnessTravelEngine {
             @Autowired(required = false) AgentSessionRegistry agentSessionRegistry,
             @Autowired(required = false) ChatHistoryRepository chatHistoryRepository,
             @Autowired(required = false) LlmCallLogService llmCallLogService,
+            ChatCompactionService chatCompactionService,
             @Value("${agentscope.v6.workspace:}") String configuredWorkspace,
             @Value("${agentscope.v6.max-iters:" + DEFAULT_MAX_ITERS + "}") int maxIters) {
         this.modelFactory = Objects.requireNonNull(modelFactory, "modelFactory must not be null");
@@ -116,6 +126,7 @@ public class HarnessTravelEngine {
         this.agentMetrics = agentMetrics;
         this.agentSessionRegistry = agentSessionRegistry;
         this.chatHistoryRepository = chatHistoryRepository;
+        this.chatCompactionService = chatCompactionService;
         this.workspaceRoot = resolveWorkspace(configuredWorkspace);
         this.maxIters = maxIters > 0 ? maxIters : DEFAULT_MAX_ITERS;
         this.observabilityHook = new ObservabilityHook(
@@ -159,6 +170,15 @@ public class HarnessTravelEngine {
             LlmCallLogService llmCallLogService,
             Path workspaceRoot,
             int maxIters) {
+        this(streamingModel, compactionModel, travelTaskToolAdapter, subagentCatalog, tracer, agentMetrics,
+                agentSessionRegistry, chatHistoryRepository, llmCallLogService, null, workspaceRoot, maxIters);
+    }
+
+    HarnessTravelEngine(Model streamingModel, Model compactionModel, TravelTaskToolAdapter travelTaskToolAdapter,
+                        TravelSubagentCatalog subagentCatalog, Tracer tracer, AgentMetrics agentMetrics,
+                        AgentSessionRegistry agentSessionRegistry, ChatHistoryRepository chatHistoryRepository,
+                        LlmCallLogService llmCallLogService, ChatCompactionService chatCompactionService,
+                        Path workspaceRoot, int maxIters) {
         this.modelFactory = null;
         this.explicitStreamingModel = Objects.requireNonNull(streamingModel, "streamingModel must not be null");
         this.explicitCompactionModel = compactionModel != null ? compactionModel : streamingModel;
@@ -169,6 +189,7 @@ public class HarnessTravelEngine {
         this.agentMetrics = agentMetrics;
         this.agentSessionRegistry = agentSessionRegistry;
         this.chatHistoryRepository = chatHistoryRepository;
+        this.chatCompactionService = chatCompactionService;
         this.workspaceRoot = workspaceRoot != null ? workspaceRoot : resolveWorkspace(null);
         this.maxIters = maxIters > 0 ? maxIters : DEFAULT_MAX_ITERS;
         this.observabilityHook = new ObservabilityHook(
@@ -210,9 +231,11 @@ public class HarnessTravelEngine {
                 return;
             }
             Flux.<AgentEvent>defer(() -> {
+                // 框架会自动恢复同名会话，故每次执行独占一个临时槽。工具仍从 TravelRunScope 读取真实窗口。
+                String executionId = UUID.randomUUID().toString();
                 RuntimeContext runtimeContext = RuntimeContext.builder()
                         .userId(userId)
-                        .sessionId(sessionId)
+                        .sessionId(executionId)
                         .put(TravelRunScope.class, scope)
                         .put(ObservabilityRunState.class, round.runState)
                         .put("chatId", chatId)
@@ -220,12 +243,20 @@ public class HarnessTravelEngine {
                         .put(AgentSpawnTool.CTX_FORCE_SYNC, Boolean.TRUE)
                         .put(AgentSpawnTool.CTX_FORCE_SYNC_TIMEOUT_SECONDS, 120)
                         .build();
+                List<Msg> messages;
                 try (V6MdcScope ignored = V6MdcScope.open(
                         scope, ROOT_AGENT_NAME, null, 0, AgentEventType.ORCHESTRATOR_ROUND.getType())) {
                     log.info("[V6] HarnessAgent 开始执行 | traceId={} | userId={} | sessionId={} | chatId={}",
                             effectiveTraceId, userId, sessionId, chatId);
+                    messages = buildRootMessages(prompt, scope);
                 }
-                return agent.streamEvents(buildTurnUserMessage(prompt, chatId), runtimeContext);
+                if (sink.isCancelled() || round.isDisposed()) {
+                    return Flux.empty();
+                }
+                return agent.streamEvents(messages, runtimeContext).doFinally(signal -> {
+                    agent.clearStateCache(userId, executionId);
+                    workingState.delete(userId, executionId);
+                });
             }).subscribe(round);
         });
     }
@@ -246,14 +277,11 @@ public class HarnessTravelEngine {
 
             CompactionConfig compactionConfig = CompactionConfig.builder()
                     .model(compaction)
-                    .triggerMessages(24)
+                    // 历史已按业务轮次压缩；运行时仅按模型上下文预算压缩，避免超过 11 轮就重复总结。
+                    .triggerMessages(0)
                     .keepMessages(10)
-                    .flushBeforeCompact(true)
+                    .flushBeforeCompact(false)
                     .offloadBeforeCompact(false)
-                    .build();
-
-            MemoryConfig memoryConfig = MemoryConfig.builder()
-                    .model(compaction)
                     .build();
 
             HarnessAgent.Builder builder = HarnessAgent.builder()
@@ -265,10 +293,11 @@ public class HarnessTravelEngine {
                     .hook(observabilityHook)
                     .maxIters(maxIters)
                     .workspace(workspaceRoot)
-                    .stateStore(new JsonFileAgentStateStore(
-                            workspaceRoot.resolve("state").resolve(ROOT_AGENT_NAME)))
+                    .stateStore(workingState)
                     .compaction(compactionConfig)
-                    .memory(memoryConfig)
+                    .disableMemoryTools()
+                    .disableMemoryHooks()
+                    .disableTranscript()
                     .disableFilesystemTools()
                     .disableShellTool()
                     .disableWebTools()
@@ -282,6 +311,10 @@ public class HarnessTravelEngine {
             subagentCatalog.registerAll(builder, compaction, observabilityHook);
 
             HarnessAgent built = builder.build();
+            // 澄清后只允许派发新的完整任务，不复用旧专家的私有上下文。
+            built.getDelegate().getToolkit().removeTool("agent_send");
+            // 2.0.5 的专家列表按工具实例维护，不能向其他业务窗口暴露已派发的专家标识。
+            built.getDelegate().getToolkit().removeTool("agent_list");
             cachedAgent = built;
             return built;
         }
@@ -298,6 +331,28 @@ public class HarnessTravelEngine {
                 log.warn("[V6] 关闭 HarnessAgent 异常", e);
             }
         }
+    }
+
+    /** 只在主控入口将业务轮次转换为框架消息，历史不进入会被子专家继承的运行上下文。 */
+    private List<Msg> buildRootMessages(String prompt, TravelRunScope scope) {
+        List<Msg> messages = new ArrayList<>();
+        if (chatCompactionService != null && scope.chatId() != null) {
+            ChatCompactionService.History history = chatCompactionService.loadHistory(
+                    scope.userId(), scope.sessionId(), scope.chatId());
+            if (history.summary() != null && !history.summary().isBlank()) {
+                messages.add(assistantMessage("【早期对话摘要，仅供参考】\n" + history.summary()));
+            }
+            for (ChatHistoryDO turn : history.rounds()) {
+                messages.add(new UserMessage(turn.getUserInput()));
+                messages.add(assistantMessage(turn.getFinalReply()));
+            }
+        }
+        messages.add(buildTurnUserMessage(prompt, scope.chatId()));
+        return messages;
+    }
+
+    private static Msg assistantMessage(String text) {
+        return Msg.builder().role(MsgRole.ASSISTANT).textContent(text).build();
     }
 
     static UserMessage buildTurnUserMessage(String prompt, Long chatId) {
@@ -460,9 +515,27 @@ public class HarnessTravelEngine {
             return;
         }
         try {
-            chatHistoryRepository.closeRound(chatId, reply, reason, runState.inputTokens(), runState.outputTokens());
+            boolean closed = chatHistoryRepository.closeRound(chatId, reply, reason,
+                    runState.inputTokens(), runState.outputTokens());
+            if (closed && ChatHistoryDO.FinishReason.FINISH.equals(reason) && chatCompactionService != null) {
+                scheduleCompaction(runState.scope());
+            }
         } catch (Exception e) {
             log.warn("[V6] closeRound 失败 | chatId={}", chatId, e);
+        }
+    }
+
+    /** 压缩可能调用模型，不阻塞响应收尾，也不把流和整个运行状态带到后台。 */
+    private void scheduleCompaction(TravelRunScope scope) {
+        try {
+            Schedulers.boundedElastic().schedule(() -> {
+                try (V6MdcScope ignored = V6MdcScope.open(scope, ROOT_AGENT_NAME, null, null,
+                        AgentEventType.ORCHESTRATOR_FINISH.getType())) {
+                    chatCompactionService.compactHistory(scope.userId(), scope.sessionId());
+                }
+            });
+        } catch (RuntimeException e) {
+            log.warn("[V6] 无法调度历史压缩，保留原文 | chatId={}", scope.chatId(), e);
         }
     }
 

@@ -185,7 +185,11 @@ public class TravelSubagentCatalog {
         ReActAgent.Builder builder = ReActAgent.builder()
                 .name(spec.name())
                 .description(spec.description())
-                .sysPrompt(spec.sysPrompt())
+                .sysPrompt(spec.sysPrompt() + """
+
+                        仅执行总控委派的当前任务。若缺失执行必需的信息或存在无法消解的歧义，
+                        请以 CLARIFY 开头向总控列出缺项或候选，停止执行；不要猜测、直接询问用户或尝试写入。
+                        """)
                 .model(subagentModel)
                 .toolkit(spec.toolkitSupplier().get())
                 .maxIters(DEFAULT_SUBAGENT_MAX_ITERS);
