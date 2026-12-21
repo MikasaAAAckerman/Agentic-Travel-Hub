@@ -132,6 +132,18 @@ public class ChatHistoryRepository {
 
     public record HistorySnapshot(List<ChatHistoryCompactDO> summaries, List<ChatHistoryDO> rounds) {}
 
+    /** 约束溯源只取同窗口已完成的用户原话，压缩过的轮次也可回查，不把摘要当证据。 */
+    public List<String> constraintInputs(String userId, String sessionId, long beforeId) {
+        return jdbcTemplate.queryForList("""
+                SELECT user_input FROM (
+                    SELECT id, user_input FROM user_chat_history
+                    WHERE user_id = ? AND session_id = ? AND id < ?
+                      AND finish_reason IN ('FINISH', 'CLARIFY') AND final_reply IS NOT NULL
+                    ORDER BY id DESC LIMIT 24
+                ) recent ORDER BY id
+                """, String.class, userId, sessionId, beforeId);
+    }
+
     /** 两次查询共享同一个数据库快照，避免压缩提交恰好落在两次读取之间。摘要区间右端不含。 */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public HistorySnapshot readHistory(String userId, String sessionId, long beforeId) {

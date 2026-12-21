@@ -175,6 +175,8 @@ public class TravelSubagentCatalog {
                                 - 改（updateTravelTaskStatus）：修改状态为 PENDING、ACCEPTED、REJECTED 或 VISITED。
                                 - 删（deleteTravelTask）：删除指定行程。
                                 若工具返回「需要用户确认」「查询被拒绝」或报错信息，请在汇报中如实说明，不要自行猜测或挑选。
+                                有明确旅行区间时 plannedDate 使用实际日期而非 Day N。若写入返回 VIOLATION，按原任务修正后最多重试一次完整清单；不得删项绕过限制。若无法修正或收到 CLARIFY，停止写入并向总控说明。
+                                原样保留定稿的 costs 与 costsComplete；遇到 BUDGET_EXCEEDED 或 BUDGET_UNKNOWN 返回总控重选或补查，禁止改价、漏项或擅填免费。
                                 """,
                         this::buildTaskToolkit
                 )
@@ -187,6 +189,7 @@ public class TravelSubagentCatalog {
                 .description(spec.description())
                 .sysPrompt(spec.sysPrompt() + """
 
+                        不要把搜索摘要当作实时库存。使用工具结果时保留其 [F数字] 引用，不编造编号。
                         仅执行总控委派的当前任务。若缺失执行必需的信息或存在无法消解的歧义，
                         请以 CLARIFY 开头向总控列出缺项或候选，停止执行；不要猜测、直接询问用户或尝试写入。
                         """)

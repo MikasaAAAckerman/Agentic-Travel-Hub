@@ -9,6 +9,13 @@ import com.travel.aiagent.common.service.LlmCallLogService;
 import com.travel.aiagent.common.session.AgentSessionRegistry;
 import com.travel.aiagent.v6.agent.TravelSubagentCatalog;
 import com.travel.aiagent.v6.config.AgentScopeModelFactory;
+import com.travel.aiagent.v6.grounding.ConstraintStore;
+import com.travel.aiagent.v6.grounding.EvidenceRegistry;
+import com.travel.aiagent.v6.grounding.BudgetTool;
+import com.travel.aiagent.v6.grounding.CitationReview;
+import com.travel.aiagent.v6.grounding.GroundingModel;
+import com.travel.aiagent.v6.grounding.GovernanceLog;
+import com.travel.aiagent.v6.grounding.PlanConstraints;
 import com.travel.aiagent.v6.hook.ObservabilityHook;
 import com.travel.aiagent.v6.hook.ObservabilityRunState;
 import com.travel.aiagent.v6.hook.V6MdcScope;
@@ -33,6 +40,7 @@ import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.BaseSubscriber;
 import reactor.core.publisher.Flux;
@@ -87,11 +95,16 @@ public class HarnessTravelEngine {
             4. 需要把最终定稿写入行程清单时，务必等其他领域专家结果汇总齐全后，再把完整定稿明细交给 UserTravelTaskAgent 落库。
             5. 历史摘要仅供理解背景，以用户最新明确的更正为准。子专家看不到对话历史，只向其提供独立完整的任务和相关事实、约束，禁止转发整段历史。
             6. 专家返回 CLARIFY 时先核对已有信息。能补全时用 agent_spawn 重新派发完整任务，不指定 label；仍缺信息则只向用户询问缺项，不要重复派发相同的模糊任务。
+            7. 仅沿用本轮专家实际提供的 [F数字] 引用，不从历史复用编号。搜索摘要不代表实时库存或成交价。只有收到成功写入回执才能宣称已保存。
+            8. 检查所选方案的跨专家依赖、通勤和隐性成本；疑点先查证，不把推测升级为用户的硬要求。安全限制未核实先澄清。
+            9. 有人民币总预算时，汇总各专家已选项目，先调用 checkPlanBudget 核算全稿，超额则调整，费用缺失则补查或澄清。
+               仅汇报申报估算，不可编造金额、将未知费用视为免费或将备选重复计费。需保存时把完整 tasksJson 连同 costs 和 costsComplete 原样派给行程专家。
             """;
 
     private final AgentScopeModelFactory modelFactory;
     private final Model explicitStreamingModel;
     private final Model explicitCompactionModel;
+    private final Model explicitGroundingModel;
     private final TravelTaskToolAdapter travelTaskToolAdapter;
     private final TravelSubagentCatalog subagentCatalog;
     private final ObservabilityHook observabilityHook;
@@ -121,6 +134,7 @@ public class HarnessTravelEngine {
         this.modelFactory = Objects.requireNonNull(modelFactory, "modelFactory must not be null");
         this.explicitStreamingModel = null;
         this.explicitCompactionModel = null;
+        this.explicitGroundingModel = null;
         this.travelTaskToolAdapter = Objects.requireNonNull(travelTaskToolAdapter, "travelTaskToolAdapter must not be null");
         this.subagentCatalog = Objects.requireNonNull(subagentCatalog, "subagentCatalog must not be null");
         this.agentMetrics = agentMetrics;
@@ -179,6 +193,16 @@ public class HarnessTravelEngine {
                         AgentSessionRegistry agentSessionRegistry, ChatHistoryRepository chatHistoryRepository,
                         LlmCallLogService llmCallLogService, ChatCompactionService chatCompactionService,
                         Path workspaceRoot, int maxIters) {
+        this(streamingModel, compactionModel, travelTaskToolAdapter, subagentCatalog, tracer, agentMetrics,
+                agentSessionRegistry, chatHistoryRepository, llmCallLogService, chatCompactionService, workspaceRoot, maxIters, null);
+    }
+
+    HarnessTravelEngine(Model streamingModel, Model compactionModel, TravelTaskToolAdapter travelTaskToolAdapter,
+                        TravelSubagentCatalog subagentCatalog, Tracer tracer, AgentMetrics agentMetrics,
+                        AgentSessionRegistry agentSessionRegistry, ChatHistoryRepository chatHistoryRepository,
+                        LlmCallLogService llmCallLogService, ChatCompactionService chatCompactionService,
+                        Path workspaceRoot, int maxIters, Model groundingModel) {
+        this.explicitGroundingModel = groundingModel;
         this.modelFactory = null;
         this.explicitStreamingModel = Objects.requireNonNull(streamingModel, "streamingModel must not be null");
         this.explicitCompactionModel = compactionModel != null ? compactionModel : streamingModel;
@@ -230,35 +254,72 @@ public class HarnessTravelEngine {
                 round.stop();
                 return;
             }
+            Model model = modelFactory == null ? explicitGroundingModel : modelFactory.blocking();
+            GroundingModel reviewer = model == null ? null : new GroundingModel(model, round.runState::addTokenUsage);
+            var audit = new GovernanceLog(effectiveTraceId);
             Flux.<AgentEvent>defer(() -> {
-                // 框架会自动恢复同名会话，故每次执行独占一个临时槽。工具仍从 TravelRunScope 读取真实窗口。
-                String executionId = UUID.randomUUID().toString();
-                RuntimeContext runtimeContext = RuntimeContext.builder()
-                        .userId(userId)
-                        .sessionId(executionId)
-                        .put(TravelRunScope.class, scope)
-                        .put(ObservabilityRunState.class, round.runState)
-                        .put("chatId", chatId)
-                        .put("traceId", effectiveTraceId)
-                        .put(AgentSpawnTool.CTX_FORCE_SYNC, Boolean.TRUE)
-                        .put(AgentSpawnTool.CTX_FORCE_SYNC_TIMEOUT_SECONDS, 120)
-                        .build();
-                List<Msg> messages;
-                try (V6MdcScope ignored = V6MdcScope.open(
-                        scope, ROOT_AGENT_NAME, null, 0, AgentEventType.ORCHESTRATOR_ROUND.getType())) {
-                    log.info("[V6] HarnessAgent 开始执行 | traceId={} | userId={} | sessionId={} | chatId={}",
-                            effectiveTraceId, userId, sessionId, chatId);
-                    messages = buildRootMessages(prompt, scope);
+                audit.info("进入幻觉治理流程 | chatId={} | 来源=同窗口用户原话，不采信助手回复或摘要", chatId);
+                List<String> inputs = new ArrayList<>();
+                if (chatHistoryRepository != null && chatId != null) {
+                    try {
+                        inputs.addAll(chatHistoryRepository.constraintInputs(userId, sessionId, chatId));
+                    } catch (DataAccessException error) {
+                        audit.info("历史约束不可用，禁止整稿替换 | cause={}", error.getClass().getSimpleName());
+                        return streamPlan(agent, round, scope, prompt, PlanConstraints.unverified(prompt), reviewer);
+                    }
+                } else if (chatHistoryRepository != null) {
+                    audit.info("历史约束不可用，禁止整稿替换 | cause=缺少当前轮次编号");
+                    return streamPlan(agent, round, scope, prompt, PlanConstraints.unverified(prompt), reviewer);
                 }
-                if (sink.isCancelled() || round.isDisposed()) {
-                    return Flux.empty();
-                }
-                return agent.streamEvents(messages, runtimeContext).doFinally(signal -> {
-                    agent.clearStateCache(userId, executionId);
-                    workingState.delete(userId, executionId);
+                inputs.add(prompt);
+                return PlanConstraints.extract(reviewer, inputs, audit).flatMapMany(plan -> {
+                    if (sink.isCancelled() || round.isDisposed()) return Flux.empty();
+                    return streamPlan(agent, round, scope, prompt, plan, reviewer);
                 });
-            }).subscribe(round);
+            }).doFinally(signal -> audit.info("幻觉治理流程结束 | signal={} | 行程实际变更={}", signal, round.runState.isTasksMutated()))
+                    .subscribe(round);
         });
+    }
+
+    private Flux<AgentEvent> streamPlan(HarnessAgent agent, RoundSubscriber round, TravelRunScope scope,
+                                        String prompt, PlanConstraints plan, GroundingModel reviewer) {
+        EvidenceRegistry registry = new EvidenceRegistry();
+        var audit = new GovernanceLog(scope.traceId());
+        audit.info("约束快照 | 条数={} | 日期闭区间={} | 总预算上限CNY={} | 待澄清={} | 其余语义约束仅提示主控，未做硬校验",
+                plan.active().size(), plan.dates().quote(), plan.budgetCny(), plan.requiresClarification());
+        plan.active().forEach((key, source) -> audit.detail("生效约束", java.util.Map.of(key, source)));
+        // 框架会自动恢复同名会话，故每次执行独占一个临时槽。工具仍从 TravelRunScope 读取真实窗口。
+        String executionId = UUID.randomUUID().toString();
+        RuntimeContext runtimeContext = RuntimeContext.builder()
+                .userId(scope.userId())
+                .sessionId(executionId)
+                .put(TravelRunScope.class, scope)
+                .put(ConstraintStore.class, plan.dates())
+                .put(PlanConstraints.class, plan)
+                .put(EvidenceRegistry.class, registry)
+                .put(ObservabilityRunState.class, round.runState)
+                .put("chatId", scope.chatId())
+                .put("traceId", scope.traceId())
+                .put(AgentSpawnTool.CTX_FORCE_SYNC, Boolean.TRUE)
+                .put(AgentSpawnTool.CTX_FORCE_SYNC_TIMEOUT_SECONDS, 120)
+                .build();
+        List<Msg> messages;
+        try (V6MdcScope ignored = V6MdcScope.open(
+                scope, ROOT_AGENT_NAME, null, 0, AgentEventType.ORCHESTRATOR_ROUND.getType())) {
+            log.info("[V6] HarnessAgent 开始执行 | traceId={} | chatId={} | constraints={} | clarify={}",
+                    scope.traceId(), scope.chatId(), plan.active().size(), plan.requiresClarification());
+            messages = buildRootMessages(prompt, scope, plan);
+        }
+        if (round.isDisposed() || isCancelled(scope.traceId())) return Flux.empty();
+        Flux<AgentEvent> stream = agent.streamEvents(messages, runtimeContext).doFinally(signal -> {
+            agent.clearStateCache(scope.userId(), executionId);
+            workingState.delete(scope.userId(), executionId);
+        });
+        if (reviewer == null) return stream;
+        return stream.concatWith(Flux.defer(() -> CitationReview.review(reviewer, registry, round.reply(), audit)
+                .doOnNext(result -> audit.info("引用语义影子复核结束 | 支持={} | 矛盾={} | 未核实={} | 不拦截已发送正文",
+                        result.supported(), result.contradicted(), result.unknown()))
+                .thenMany(Flux.empty())));
     }
 
     HarnessAgent getOrCreateAgent() {
@@ -274,6 +335,7 @@ public class HarnessTravelEngine {
             Model compaction = explicitCompactionModel != null ? explicitCompactionModel : modelFactory.blocking();
 
             Toolkit toolkit = new Toolkit();
+            toolkit.registerTool(new BudgetTool());
 
             CompactionConfig compactionConfig = CompactionConfig.builder()
                     .model(compaction)
@@ -334,18 +396,21 @@ public class HarnessTravelEngine {
     }
 
     /** 只在主控入口将业务轮次转换为框架消息，历史不进入会被子专家继承的运行上下文。 */
-    private List<Msg> buildRootMessages(String prompt, TravelRunScope scope) {
+    private List<Msg> buildRootMessages(String prompt, TravelRunScope scope, PlanConstraints plan) {
         List<Msg> messages = new ArrayList<>();
         if (chatCompactionService != null && scope.chatId() != null) {
             ChatCompactionService.History history = chatCompactionService.loadHistory(
                     scope.userId(), scope.sessionId(), scope.chatId());
             if (history.summary() != null && !history.summary().isBlank()) {
-                messages.add(assistantMessage("【早期对话摘要，仅供参考】\n" + history.summary()));
+                messages.add(assistantMessage("【早期对话摘要，仅供参考】\n" + EvidenceRegistry.stripHistoryRefs(history.summary())));
             }
             for (ChatHistoryDO turn : history.rounds()) {
-                messages.add(new UserMessage(turn.getUserInput()));
-                messages.add(assistantMessage(turn.getFinalReply()));
+                messages.add(new UserMessage(EvidenceRegistry.stripHistoryRefs(turn.getUserInput())));
+                messages.add(assistantMessage(EvidenceRegistry.stripHistoryRefs(turn.getFinalReply())));
             }
+        }
+        if (!plan.active().isEmpty() || plan.requiresClarification()) {
+            messages.add(new UserMessage(EvidenceRegistry.stripHistoryRefs(plan.summary())));
         }
         messages.add(buildTurnUserMessage(prompt, scope.chatId()));
         return messages;
@@ -433,6 +498,10 @@ public class HarnessTravelEngine {
             }
         }
 
+        private synchronized String reply() {
+            return streamedText.isEmpty() ? finalText : streamedText.toString();
+        }
+
         private synchronized boolean claimTerminal() {
             if (terminated) {
                 return false;
@@ -482,7 +551,7 @@ public class HarnessTravelEngine {
             if (!claimTerminal()) {
                 return;
             }
-            String reply = streamedText.isEmpty() ? finalText : streamedText.toString();
+            String reply = reply();
             try (V6MdcScope ignored = V6MdcScope.open(
                     runState, ROOT_AGENT_NAME, AgentEventType.ORCHESTRATOR_FINISH.getType())) {
                 closeRoundSafely(scope.chatId(), reply, ChatHistoryDO.FinishReason.FINISH, runState);

@@ -414,6 +414,7 @@ class HarnessTravelEngineTest {
 
     private void verifySingleClose(String reply, String reason) {
         verify(chatHistoryRepository).openRound("user_1", "sess_1", "tr-1", "规划京都行程");
+        verify(chatHistoryRepository).constraintInputs("user_1", "sess_1", 100L);
         verify(chatHistoryRepository).closeRound(100L, reply, reason, 0, 0);
         verifyNoMoreInteractions(chatHistoryRepository);
     }

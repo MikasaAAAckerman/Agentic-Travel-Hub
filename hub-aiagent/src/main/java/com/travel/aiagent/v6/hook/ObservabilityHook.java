@@ -5,6 +5,7 @@ import com.travel.aiagent.common.constant.AgentEventType;
 import com.travel.aiagent.common.metrics.AgentMetrics;
 import com.travel.aiagent.common.service.LlmCallLogService;
 import com.travel.aiagent.v6.tool.TravelRunScope;
+import com.travel.aiagent.v6.grounding.EvidenceRegistry;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.hook.ErrorEvent;
 import io.agentscope.core.hook.Hook;
@@ -102,7 +103,7 @@ public class ObservabilityHook implements Hook {
         return Mono.deferContextual(ctxView -> {
             ObservabilityRunState state = resolveState(ctxView);
             if (state != null) {
-                handleEvent(event, state);
+                handleEvent(event, state, ctxView);
             }
             return Mono.just(event);
         });
@@ -122,7 +123,7 @@ public class ObservabilityHook implements Hook {
     }
 
     @SuppressWarnings("deprecation")
-    private void handleEvent(HookEvent event, ObservabilityRunState state) {
+    private void handleEvent(HookEvent event, ObservabilityRunState state, ContextView context) {
         try (V6MdcScope ignored = openEventMdcScope(event, state)) {
             if (log.isDebugEnabled()) {
                 log.debug("[V6-Hook] handleEvent | type={} | event={}",
@@ -134,7 +135,14 @@ public class ObservabilityHook implements Hook {
                 case PostReasoningEvent postReasoning -> onPostReasoning(postReasoning, state);
                 case PreActingEvent preActing -> onPreActing(preActing, state);
                 case PostActingEvent postActing -> onPostActing(postActing, state);
-                case PostCallEvent postCall -> onPostCall(postCall, state);
+                case PostCallEvent postCall -> {
+                    onPostCall(postCall, state);
+                    RuntimeContext runtime = context.getOrDefault(RUNTIME_CONTEXT_KEY, null);
+                    EvidenceRegistry registry = runtime == null ? null : runtime.get(EvidenceRegistry.class);
+                    if (registry != null && postCall.getFinalMessage() != null) {
+                        registry.audit(agentName(postCall), postCall.getFinalMessage().getTextContent());
+                    }
+                }
                 case ErrorEvent errorEvent -> onError(errorEvent, state);
                 default -> {
                     // Chunk / summary 等流式增量事件由 HarnessTravelEngine 订阅 Flux 直接处理，此处忽略。

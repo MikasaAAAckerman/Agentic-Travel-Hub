@@ -14,6 +14,7 @@ import com.travel.aiagent.v6.tool.TravelTaskToolAdapter;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
 import io.agentscope.core.message.TextBlock;
+import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.model.ChatResponse;
 import io.agentscope.core.model.GenerateOptions;
@@ -41,12 +42,14 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /** 使用真实 HarnessAgent，在模型入口验证最终可见的消息，而非只验证历史查询调用。 */
 class HarnessConversationMemoryTest {
     @TempDir Path workspace;
     private final ChatHistoryRepository repository = mock(ChatHistoryRepository.class);
+    private final TravelTaskRepository tasks = mock(TravelTaskRepository.class);
     private final ChatCompactionService memory = mock(ChatCompactionService.class);
     private HarnessTravelEngine engine;
 
@@ -107,15 +110,95 @@ class HarnessConversationMemoryTest {
         verify(memory, timeout(3000)).compactHistory("u", "sess_a");
     }
 
+    @Test
+    @DisplayName("主控漏传日期时仍拦截专家越界写入，工具反馈进入下一轮，只有修正稿落库并获得回执")
+    void correctsDateBeforeWrite() {
+        ChatResponse spawn = ChatResponse.builder().content(List.of(new ToolUseBlock("spawn", "agent_spawn",
+                Map.of("agent_id", TravelTaskTools.GROUP_NAME, "task", "保存大阪行程", "timeout_seconds", 0))))
+                .finishReason("tool_calls").build();
+        CapturingModel root = new CapturingModel(spawn, answer("已保存 [F1]"));
+        CapturingModel child = new CapturingModel(writeDate("4月6日"), writeDate("4月5日"), answer("已保存 [F1]"));
+        start(root, child);
+        var valid = List.of(new TravelTaskRepository.TaskDraft("大阪", "4月5日", List.of()));
+        when(tasks.replacePending("u", "sess_a", 21L, "tr-21", valid)).thenReturn(1);
+        run("sess_a", 21L, "只安排4月1日至4月5日的旅行，请保存大阪行程", history());
+        assertThat(toolOutputs(child.calls.get(1))).contains("DATE_OUT_OF_RANGE", "4月6日", "4月1日至4月5日")
+                .doesNotContain("[F1]");
+        assertThat(toolOutputs(child.calls.get(2))).contains("[F1]", "共 1 条");
+        verify(tasks).replacePending("u", "sess_a", 21L, "tr-21", valid);
+        verifyNoMoreInteractions(tasks);
+    }
+
+    private static ChatResponse writeDate(String date) {
+        return ChatResponse.builder().content(List.of(new ToolUseBlock("write-" + date, "replacePendingTasks",
+                Map.of("tasksJson", "[{\"destination\":\"大阪\",\"plannedDate\":\"" + date + "\"}]"))))
+                .finishReason("tool_calls").build();
+    }
+
+    private static String toolOutputs(List<Msg> messages) {
+        return String.join("\n", messages.stream().flatMap(m -> m.getContentBlocks(ToolResultBlock.class).stream())
+                .flatMap(b -> b.getOutput().stream()).filter(TextBlock.class::isInstance)
+                .map(b -> ((TextBlock) b).getText()).toList());
+    }
+
+    @Test
+    @DisplayName("压缩前用户预算仍然生效，主控可核算，专家绕过预检也不能写入超额稿")
+    void checksBudgetAtBothBoundaries() {
+        String json = """
+                [{"destination":"广州","costsComplete":true,"costs":[
+                {"id":"hotel","amount":2000,"currency":"CNY"},{"id":"route","amount":2200,"currency":"CNY"},
+                {"id":"food","amount":1200,"currency":"CNY"},{"id":"ticket","amount":500,"currency":"CNY"}]}]
+                """;
+        when(repository.constraintInputs("u", "sess_a", 50L)).thenReturn(List.of("总预算5000元", "妈妈不能久站"));
+        CapturingModel reviewer = new CapturingModel(answer("""
+                [{"turn":1,"op":"SET","key":"mother.standing","quote":"妈妈不能久站","impact":"SAFETY"}]
+                """));
+        CapturingModel root = new CapturingModel(call("checkPlanBudget", Map.of("tasksJson", json)),
+                call("agent_spawn", Map.of("agent_id", TravelTaskTools.GROUP_NAME, "task", "保存广州清单", "timeout_seconds", 0)),
+                answer("超额，尚未保存"));
+        CapturingModel child = new CapturingModel(call("replacePendingTasks", Map.of("tasksJson", json)), answer("超额"));
+        start(root, child, reviewer);
+        run("sess_a", 50L, "按之前的要求保存", new ChatCompactionService.History("助手估计8000元 [F1]", List.of()));
+        assertThat(texts(root.calls.getFirst())).contains("妈妈不能久站", "总预算5000元").doesNotContain("[F1]");
+        assertThat(toolOutputs(root.calls.get(1))).contains("BUDGET_EXCEEDED", "5900", "5000");
+        assertThat(toolOutputs(child.calls.get(1))).contains("BUDGET_EXCEEDED");
+        assertThat(reviewer.calls).hasSize(1);
+        assertThat(texts(reviewer.calls.getFirst())).doesNotContain("助手估计");
+        verifyNoMoreInteractions(tasks);
+    }
+
+    @Test
+    void reviewsFinalReferencesWithRealToolOutput() {
+        CapturingModel root = new CapturingModel(call("agent_spawn", Map.of("agent_id", TravelTaskTools.GROUP_NAME,
+                "task", "保存大阪行程", "timeout_seconds", 0)), answer("已保存两条 [F1]"));
+        CapturingModel child = new CapturingModel(writeDate("4月5日"), answer("已保存 [F1]"));
+        CapturingModel reviewer = new CapturingModel(answer("[]"),
+                answer("[{\"index\":0,\"verdict\":\"CONTRADICTED\",\"quote\":\"共 1 条\"}]"));
+        when(tasks.replacePending("u", "sess_a", 51L, "tr-51", List.of(new TravelTaskRepository.TaskDraft("大阪", "4月5日", List.of())))).thenReturn(1);
+        start(root, child, reviewer);
+        run("sess_a", 51L, "保存大阪行程", history());
+        assertThat(reviewer.calls).hasSize(2);
+        assertThat(texts(reviewer.calls.get(1))).contains("共 1 条", "已保存两条").doesNotContain("历史提问");
+    }
+
+    private static ChatResponse call(String name, Map<String, Object> input) {
+        return ChatResponse.builder().content(List.of(new ToolUseBlock("call-" + name, name, input)))
+                .finishReason("tool_calls").build();
+    }
+
     private void start(Model root, Model child) {
+        start(root, child, null);
+    }
+
+    private void start(Model root, Model child, Model reviewer) {
         when(repository.closeRound(anyLong(), anyString(), eq(ChatHistoryDO.FinishReason.FINISH), anyInt(), anyInt()))
                 .thenReturn(true);
         ObjectMapper mapper = new ObjectMapper();
         TravelTaskToolAdapter adapter = new TravelTaskToolAdapter(mock(TravelTaskReadExecutor.class),
-                mock(TravelTaskRepository.class), mapper);
+                tasks, mapper);
         engine = new HarnessTravelEngine(root, child, adapter, new TravelSubagentCatalog(adapter, null, mapper),
                 Tracer.NOOP, new AgentMetrics(new SimpleMeterRegistry()), new AgentSessionRegistry(), repository,
-                null, memory, workspace, 8);
+                null, memory, workspace, 8, reviewer);
     }
 
     private void run(String session, long id, String prompt, ChatCompactionService.History history) {

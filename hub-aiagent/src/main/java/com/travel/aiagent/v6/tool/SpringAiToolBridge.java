@@ -1,6 +1,8 @@
 package com.travel.aiagent.v6.tool;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.travel.aiagent.v6.grounding.EvidenceRegistry;
+import com.travel.aiagent.v6.grounding.ToolArgumentGuard;
 import com.travel.aiagent.v6.hook.V6MdcScope;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.tool.AgentTool;
@@ -109,7 +111,7 @@ public final class SpringAiToolBridge {
             public Mono<ToolResultBlock> callAsync(ToolCallParam param) {
                 return Mono.fromCallable(() -> {
                             try (V6MdcScope ignored = V6MdcScope.openForTool(param, toolName)) {
-                                return invokeTool(bean, method, parameters, paramNames, param);
+                                return invokeTool(bean, method, parameters, paramNames, param, toolName);
                             }
                         })
                         .subscribeOn(Schedulers.boundedElastic());
@@ -121,19 +123,24 @@ public final class SpringAiToolBridge {
                                        Method method,
                                        Parameter[] parameters,
                                        String[] paramNames,
-                                       ToolCallParam param) {
+                                       ToolCallParam param, String toolName) {
         Map<String, Object> input = param != null && param.getInput() != null
                 ? param.getInput()
                 : Map.of();
         Object[] args = new Object[parameters.length];
         try {
+            String violation = ToolArgumentGuard.violation(toolName, input, param == null ? null : param.getRuntimeContext());
+            if (violation != null) return ToolResultBlock.error("INVALID_ARGUMENT " + violation + "，请修正后重试");
             for (int i = 0; i < parameters.length; i++) {
                 Parameter parameter = parameters[i];
                 Object rawValue = input.get(paramNames[i]);
                 args[i] = convertArgument(rawValue, parameter.getType());
             }
             Object result = method.invoke(bean, args);
-            return ToolResultBlock.text(result == null ? "" : String.valueOf(result));
+            String text = result == null ? "" : String.valueOf(result);
+            if (text.startsWith("搜索失败，未能获取到结果")) return ToolResultBlock.error(text);
+            return ToolResultBlock.text(EvidenceRegistry.attach(param == null ? null : param.getRuntimeContext(),
+                    toolName, EvidenceRegistry.Kind.TOOL_OUTPUT, result, text));
         } catch (InvocationTargetException e) {
             Throwable cause = e.getTargetException() != null ? e.getTargetException() : e;
             return ToolResultBlock.error("工具执行异常(" + method.getName() + "): " + cause.getMessage());

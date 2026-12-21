@@ -82,13 +82,3 @@
    * **用来干嘛**：在版本选择器中新增 **`v6 · AgentScope`**（对应 `/api/aiagent/chat/stream/v6`），并与 `v3` 共用同一套 `/chat/stop` 中断按钮与 `__EVENT__:TASKS_UPDATED` 行程清单弹窗，支持一键同台对比响应链路与速度。
 
 ---
-
-## 🚨 当前实现进度与后续演进
-
-### Step 0 + Step 1 + Step 2 已全部落地
-1. **依赖兼容性与参数名编译期保障**：在同一套 Spring Boot `3.5.14` 容器里，AgentScope `2.0.5` 与现有 `v3`（Spring AI Alibaba / MCP / PGVector）及 Jaeger OTel 导出共存无冲突；根 POM 与 `hub-tools` 已显式启用 `<parameters>true</parameters>` 保障 `@ToolParam` 参数反射不退化为 `arg0`。
-2. **原生记忆与多专家全链路打通**：主控 `HarnessAgent` 通过 `JsonFileAgentStateStore` 在工程目录（`temp/v6-workspace/state`）按 `userId + sessionId` 持久化会话与长期记忆（不写 C 盘），配合 `SpringAiToolBridge` / `TravelRagTool` / `TravelSubagentCatalog` / `ObservabilityHook` 实现父子嵌套链路观测、`current_chat_id` 透传、前端 `v6` 卡片切换与 `/chat/stop` 中断，`v0~v3` 历史代码完整保留未受污染。
-
-### 后续按需扩展项（Phase 3 可选增强）
-1. **结构化落库日志 `LlmCallLogService` 对接**：按需在 `ObservabilityHook.onPostCall` 把每次主/从推理耗时与 Token 明细异步写入 `llm_call_log` 表，补齐运营台账。
-2. **结构化行程草案 `StructuredOutput`**：视深测稳定性，考虑将子专家/终稿约束校验与 AgentScope 原生结构化输出对齐。

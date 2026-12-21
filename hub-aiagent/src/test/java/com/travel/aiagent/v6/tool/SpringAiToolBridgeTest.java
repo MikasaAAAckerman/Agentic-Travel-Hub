@@ -3,6 +3,8 @@ package com.travel.aiagent.v6.tool;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.travel.aiagent.common.core.rag.PdfRagChannel;
 import com.travel.aiagent.v6.hook.ObservabilityRunState;
+import com.travel.aiagent.v6.grounding.EvidenceRegistry;
+import com.travel.aiagent.v6.grounding.ConstraintStore;
 import io.agentscope.core.agent.Agent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.message.ContentBlock;
@@ -31,6 +33,13 @@ import static org.mockito.Mockito.when;
 class SpringAiToolBridgeTest {
 
     static class SampleSpringAiToolBean {
+        int invoked;
+
+        @Tool(description = "测试酒店参数")
+        public String hotelAvailabilityQueryTool(String checkInDate, String checkOutDate, int guestCount) {
+            invoked++;
+            return "ok";
+        }
 
         @Tool(name = "sampleSearchTool", description = "测试带多种参数类型的 Spring AI 工具")
         public String sampleSearchTool(
@@ -52,6 +61,46 @@ class SpringAiToolBridgeTest {
                     + "|" + MDC.get("subAgentName") + "|" + MDC.get("eventType")
                     + "|" + MDC.get("toolNames");
         }
+    }
+
+    @Test
+    void rejectsBeforeInvocationAndEvidenceRegistration() {
+        Toolkit toolkit = new Toolkit();
+        var bean = new SampleSpringAiToolBean();
+        new SpringAiToolBridge(new ObjectMapper()).registerBean(toolkit, bean);
+        var registry = new EvidenceRegistry();
+        var context = RuntimeContext.builder().put(EvidenceRegistry.class, registry)
+                .put(ConstraintStore.class, ConstraintStore.fromInput("旅行日期：4月1日至4月5日")).build();
+        var hotel = toolkit.getTool("hotelAvailabilityQueryTool");
+        for (String end : List.of("2027-04-06", "2027-04-01", "2027-02-29")) {
+            var result = hotel.callAsync(ToolCallParam.builder().runtimeContext(context).input(Map.of(
+                    "checkInDate", "2027-04-01", "checkOutDate", end, "guestCount", 2)).build()).block();
+            assertThat(result.getState()).isEqualTo(ToolResultState.ERROR);
+        }
+        assertThat(bean.invoked).isZero();
+        assertThat(registry.find("F1")).isNull();
+        var result = hotel.callAsync(ToolCallParam.builder().runtimeContext(context).input(Map.of(
+                "checkInDate", "2027-04-01", "checkOutDate", "2027-04-05", "guestCount", 2)).build()).block();
+        assertThat(textOf(result)).isEqualTo("[F1] ok");
+        assertThat(bean.invoked).isOne();
+    }
+
+    @Test
+    @DisplayName("真实桥接调用签发请求内证据，另一请求不可见")
+    void registersToolEvidence() {
+        Toolkit toolkit = new Toolkit();
+        new SpringAiToolBridge(new ObjectMapper()).registerBean(toolkit, new SampleSpringAiToolBean());
+        var registry = new EvidenceRegistry();
+        var context = RuntimeContext.builder().put(EvidenceRegistry.class, registry).build();
+        var result = toolkit.getTool("ignoredOtherTool").callAsync(ToolCallParam.builder()
+                .runtimeContext(context).input(Map.of()).build()).block();
+        assertThat(textOf(result)).isEqualTo("[F1] ignored");
+        assertThat(registry.find("F1").tool()).isEqualTo("ignoredOtherTool");
+        assertThat(registry.find("F1").payload()).isEqualTo("ignored");
+        assertThat(registry.audit("专家", "引用 [F1]，未知 [F999]"))
+                .isEqualTo(new EvidenceRegistry.Audit(2, 1));
+        assertThat(new EvidenceRegistry().audit("主控", "上轮 [F1]"))
+                .isEqualTo(new EvidenceRegistry.Audit(1, 1));
     }
 
     @Test
