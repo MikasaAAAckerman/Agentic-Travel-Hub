@@ -136,6 +136,9 @@ services:
       POSTGRES_DB: travel_hub
       POSTGRES_USER: travel
       POSTGRES_PASSWORD: travel123
+      TZ: Asia/Shanghai
+      PGTZ: Asia/Shanghai
+    command: ["postgres", "-c", "timezone=Asia/Shanghai"]
     volumes:
       - postgres_data:/var/lib/postgresql/data
     restart: unless-stopped

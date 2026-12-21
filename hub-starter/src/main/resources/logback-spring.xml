@@ -29,6 +29,11 @@
 
     <!-- ==================== 日志级别配置 ==================== -->
 
+    <!-- 约束原话和引用片段只供本地排查；独立开启，不进入共享的 JSON 文件。 -->
+    <logger name="v6.grounding.detail" level="${V6_GROUNDING_DETAIL_LEVEL:-OFF}" additivity="false">
+        <appender-ref ref="CONSOLE"/>
+    </logger>
+
     <!-- 开发环境：控制台 + 文件，DEBUG 级别 -->
     <springProfile name="dev">
         <root level="INFO">

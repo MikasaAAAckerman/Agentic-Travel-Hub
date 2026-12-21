@@ -8,6 +8,8 @@ services:
     image: ${APP_IMAGE:-agentic-travel-hub:latest}
     container_name: travel-hub-app
     environment:
+      TZ: Asia/Shanghai
+      SPRING_JACKSON_TIME_ZONE: Asia/Shanghai
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
       # 容器里的 localhost 指容器自己，宿主机上的服务必须走 host.docker.internal
       SPRING_DATASOURCE_URL: ${SPRING_DATASOURCE_URL:-jdbc:postgresql://host.docker.internal:5432/travel_hub}

@@ -1,15 +1,18 @@
 package com.travel.starter.controller;
-
+// 爱你哦 
 import com.travel.aiagent.auth.UserContext;
 import com.travel.aiagent.common.memory.ShortTermMemory;
 import com.travel.aiagent.common.router.IntentRecognitionRouter;
 import com.travel.aiagent.common.session.AgentSession;
 import com.travel.aiagent.common.session.AgentSessionRegistry;
+import com.travel.aiagent.common.constant.AgentEventType;
 import com.travel.aiagent.common.utils.AgentMDC;
+import com.travel.aiagent.v6.hook.V6MdcScope;
 import com.travel.aiagent.v0.DualCoreReactEngine;
 import com.travel.aiagent.v1.GraphReactEngine;
 import com.travel.aiagent.v2.OrchestratorAgent;
 import com.travel.aiagent.v3.OrchestratorGraphAgent;
+import com.travel.aiagent.v6.HarnessTravelEngine;
 import com.travel.starter.vo.ServiceResponse;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
@@ -51,6 +54,9 @@ public class TravelAgentController {
 
     @Resource
     private OrchestratorGraphAgent v3Engine;
+
+    @Resource
+    private HarnessTravelEngine v6Engine;
 
     // ─── 共享组件 ───
     @Resource
@@ -224,11 +230,60 @@ public class TravelAgentController {
     }
 
     // ═══════════════════════════════════════
+    // v6：AgentScope HarnessAgent（原生流式 + Hook 观测）
+    // ═══════════════════════════════════════
+
+    @GetMapping(value = "/chat/stream/v6", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public Flux<String> chatStreamV6(
+            @RequestParam("prompt") String prompt,
+            @RequestParam(value = "sessionId", defaultValue = "session_001") String sessionId,
+            @RequestParam(value = "traceId", required = false) String traceId) {
+        final String userId = UserContext.require().sessionKey();
+        final String streamTraceId = (traceId == null || traceId.isBlank())
+                ? "tr-" + userId + "-" + System.currentTimeMillis()
+                : traceId.trim();
+
+        return Flux.defer(() -> {
+            // v6 直接返回引擎流，不再手动订阅转发。停止信号会保留订阅前的完成事件。
+            Sinks.Many<String> stopSignal = Sinks.many().unicast().onBackpressureBuffer();
+            AgentSession session = new AgentSession(stopSignal::tryEmitComplete, stopSignal);
+            if (!agentSessionRegistry.registerIfAbsent(streamTraceId, session)) {
+                return Flux.just("该请求正在执行，请勿重复发送。");
+            }
+            return Flux.defer(() -> {
+                        if (session.getCancelled().get()) {
+                            return Flux.<String>empty();
+                        }
+                        try (V6MdcScope ignored = V6MdcScope.open(
+                                streamTraceId, userId, sessionId, null,
+                                HarnessTravelEngine.ROOT_AGENT_NAME, null, null,
+                                AgentEventType.ORCHESTRATOR_ROUND.getType())) {
+                            log.info("[V6] 收到请求 | userId={} | sessionId={} | traceId={}", userId, sessionId, streamTraceId);
+                            return v6Engine.executeStream(prompt, userId, sessionId, streamTraceId);
+                        }
+                    })
+                    .subscribeOn(Schedulers.boundedElastic())
+                    .onErrorResume(e -> {
+                        try (V6MdcScope errMdc = V6MdcScope.open(
+                                streamTraceId, userId, sessionId, null,
+                                HarnessTravelEngine.ROOT_AGENT_NAME, null, null,
+                                AgentEventType.ERROR.getType())) {
+                            log.error("[V6] 接口异常 | traceId={}", streamTraceId, e);
+                        }
+                        return Flux.just("系统爆炸了！" + e.getMessage());
+                    })
+                    .startWith("✨ [V6 · AgentScope Harness] 收到任务，红豆调度规划引擎中喵！\n\n")
+                    .takeUntilOther(stopSignal.asFlux())
+                    .doFinally(signal -> agentSessionRegistry.removeIfCurrent(streamTraceId, session));
+        });
+    }
+
+    // ═══════════════════════════════════════
     // v3：用户停止（协作式取消）
     // ═══════════════════════════════════════
 
     /**
-     * 停止一个进行中的 v3 会话。
+     * 停止进行中的 v3 / v6 会话。v6 的停止信号通过 takeUntilOther 取消上游。
      *
      * <p>协作式取消三层机制：
      * <ol>

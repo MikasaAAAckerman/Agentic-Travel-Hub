@@ -88,7 +88,7 @@
             font-size: 9px; color: var(--ink-fade);
             letter-spacing: 4px; text-transform: uppercase; margin-bottom: 12px;
         }
-        .version-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+        .version-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
         .version-card {
             background: #fdfaf6; border: 1px solid var(--line);
             padding: 14px 12px; display: flex; align-items: center; gap: 10px;
@@ -472,7 +472,102 @@
             display: flex; flex-direction: column; gap: 6px;
         }
         .stream-progress-list:empty { display: none; }
-        .stream-progress-list + .markdown-body:not(:empty) { margin-top: 14px; }
+        .stream-progress-list + .v6-stage:empty + .markdown-body:not(:empty),
+        .stream-progress-list + .markdown-body:not(:empty),
+        .v6-stage:not(:empty) + .markdown-body:not(:empty) { margin-top: 14px; }
+        .v6-stage {
+            display: flex; flex-direction: column; gap: 8px; margin-top: 8px;
+        }
+        .v6-stage:empty { display: none; margin-top: 0; }
+        .v6-dispatch-bar {
+            background: #f5f0e8; border-left: 3px solid var(--indigo);
+            color: var(--ink); font-size: 12px; line-height: 1.6;
+            padding: 9px 14px; border-radius: 0 4px 4px 0;
+            display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+        }
+        .v6-dispatch-pill {
+            display: inline-flex; align-items: center;
+            background: #fffdf9; border: 1px solid #d9cdbb;
+            color: var(--indigo); font-size: 11px; font-weight: 500;
+            padding: 1px 8px; border-radius: 999px; letter-spacing: 0.4px;
+        }
+        .v6-exec-tree {
+            background: #faf6ef; border: 1px solid #e4dacb;
+            border-radius: 6px; padding: 8px 12px;
+        }
+        .v6-exec-tree summary {
+            cursor: pointer; list-style: none;
+            display: flex; align-items: center; justify-content: space-between; gap: 8px;
+            font-size: 12px; color: var(--ink-light); user-select: none;
+        }
+        .v6-exec-tree summary::-webkit-details-marker { display: none; }
+        .v6-exec-summary-left { display: flex; align-items: center; gap: 6px; font-weight: 500; color: var(--ink); }
+        .v6-exec-summary-right { font-size: 11px; color: var(--ink-fade); }
+        .v6-exec-tree[open] .v6-exec-caret { transform: rotate(90deg); }
+        .v6-exec-caret { display: inline-block; transition: transform 0.15s ease; font-size: 10px; color: var(--ink-fade); }
+        .v6-exec-tree-body {
+            margin-top: 10px; display: flex; flex-direction: column; gap: 8px;
+        }
+        .v6-subagent-card {
+            background: #fffdf9; border: 1px solid #e7ded0; border-left: 3px solid var(--indigo);
+            border-radius: 5px; padding: 8px 12px;
+        }
+        .v6-subagent-card.done { border-left-color: #5b8c5a; }
+        .v6-subagent-card.error { border-left-color: var(--vermilion); }
+        .v6-subagent-head {
+            display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+            font-size: 12.5px; line-height: 1.55; color: var(--ink);
+        }
+        .v6-subagent-title { flex: 1; min-width: 0; }
+        .v6-agent-task { color: var(--ink-light); font-weight: 400; }
+        .v6-pill {
+            flex-shrink: 0; font-size: 11px; line-height: 1.4;
+            padding: 1px 7px; border-radius: 999px;
+            background: #f2ebe0; color: var(--ink-light); white-space: nowrap;
+        }
+        .v6-pill.done { background: #eaf4ea; color: #3d6b3c; }
+        .v6-pill.error { background: #fbeae7; color: var(--vermilion); }
+        .v6-tool-list {
+            margin: 7px 0 0 12px; padding-left: 10px;
+            border-left: 1px dashed #ddd1be;
+            display: flex; flex-direction: column; gap: 5px;
+        }
+        .v6-tool-list:empty { display: none; }
+        .v6-tool-row {
+            display: flex; flex-direction: column; gap: 4px;
+            background: #f8f4ec; border: 1px solid #ebe2d3;
+            border-radius: 4px; padding: 5px 9px;
+            font-size: 11.5px; line-height: 1.5; color: var(--ink-light);
+        }
+        .v6-tool-main {
+            display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+        }
+        .v6-tool-text { flex: 1; min-width: 0; }
+        .v6-tool-label { color: var(--ink); font-weight: 500; }
+        .v6-tool-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+        .v6-tool-chip {
+            font-size: 10.5px; line-height: 1.4;
+            padding: 1px 6px; border-radius: 3px;
+            background: #fffdf9; border: 1px solid #e3d9c8; color: var(--ink-light);
+        }
+        .v6-tool-chip.done { border-color: #c7dec6; color: #3d6b3c; }
+        .v6-tool-chip.error { border-color: #eabbb3; color: var(--vermilion); }
+        .markdown-body .md-table-wrap {
+            overflow-x: auto; margin: 10px 0;
+            border: 1px solid var(--line); border-radius: 4px; background: #fffdf9;
+        }
+        .markdown-body table {
+            width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.65;
+        }
+        .markdown-body th, .markdown-body td {
+            padding: 7px 11px; border-bottom: 1px solid #ebe2d3; border-right: 1px solid #f0e8da;
+            text-align: left; vertical-align: top;
+        }
+        .markdown-body th:last-child, .markdown-body td:last-child { border-right: none; }
+        .markdown-body tr:last-child td { border-bottom: none; }
+        .markdown-body th {
+            background: #f5f0e8; color: var(--ink); font-weight: 600; white-space: nowrap;
+        }
         .final-plan-banner {
             display: inline-block;
             font-family: 'Shippori Mincho', serif;
@@ -612,7 +707,7 @@
         <div class="header-left">
             <div class="hanko" id="header-emoji">🐱</div>
             <div>
-                <div class="header-title">旅行计划</div>
+                <div class="header-title" id="header-title">旅行计划</div>
                 <div class="header-subtitle" id="header-subtitle">GRAPH NESTED · v3</div>
             </div>
         </div>
@@ -647,6 +742,10 @@
                 <div class="vc-icon">🧬</div>
                 <div class="vc-label"><div class="vc-name">v3 · 重Graph</div><div class="vc-desc">二层Graph嵌套</div></div>
             </div>
+            <div class="version-card" data-version="v6" style="color:#1b6b63;">
+                <div class="vc-icon">🤖</div>
+                <div class="vc-label"><div class="vc-name">v6 · AgentScope</div><div class="vc-desc">Harness + Subagents</div></div>
+            </div>
         </div>
     </div>
 
@@ -657,11 +756,12 @@
                 <div class="msg-label">红 豆</div>
                 <div class="text-content text-sm leading-relaxed">
                     欢迎回来，笨蛋主人。<br><br>
-                    四个版本卡片对应四种架构设计：<br>
+                    五个版本卡片对应五代架构设计：<br>
                     🔄 <b>v0</b> — while-if-else ReAct<br>
                     🔀 <b>v1</b> — 手写状态机 Graph<br>
                     👥 <b>v2</b> — 多 Agent 编排<br>
-                    🧬 <b>v3</b> — 两层 Graph 嵌套<br><br>
+                    🧬 <b>v3</b> — 两层 Graph 嵌套<br>
+                    🤖 <b>v6</b> — AgentScope Harness + 6 领域 Subagents<br><br>
                     点卡片切换版本，下方输入需求喵。
                 </div>
             </div>
@@ -777,7 +877,8 @@
         v0: { endpoint: '/api/aiagent/chat/stream/v0', icon: '🔄', emoji: '🐱', title: 'ReAct 引擎', subtitle: 'v0 · while-if-else', engine: 'DualCoreReactEngine', footer: 'v0 · DeepSeek Planner + Qwen Worker + RAG', color: '#4a6741' },
         v1: { endpoint: '/api/aiagent/chat/stream/v1', icon: '🔀', emoji: '🧩', title: 'Graph 引擎', subtitle: 'v1 · 手写状态机', engine: 'GraphReactEngine', footer: 'v1 · State + Node + Edge 三件套', color: '#2c4270' },
         v2: { endpoint: '/api/aiagent/chat/stream/v2', icon: '👥', emoji: '🐱', title: '多Agent 编排', subtitle: 'v2 · Multi-Agent', engine: 'OrchestratorAgent', footer: 'v2 · 编排者 + 5领域专家', color: '#8b3a3a' },
-        v3: { endpoint: '/api/aiagent/chat/stream/v3', icon: '🧬', emoji: '🐱', title: '旅行计划', subtitle: 'v3 · 两层Graph嵌套', engine: 'OrchestratorGraphAgent', footer: 'v3 · Spring AI Alibaba Graph Core', color: '#b5343a' }
+        v3: { endpoint: '/api/aiagent/chat/stream/v3', icon: '🧬', emoji: '🐱', title: '旅行计划', subtitle: 'v3 · 两层Graph嵌套', engine: 'OrchestratorGraphAgent', footer: 'v3 · Spring AI Alibaba Graph Core', color: '#b5343a' },
+        v6: { endpoint: '/api/aiagent/chat/stream/v6', icon: '🤖', emoji: '🐱', title: 'AgentScope Harness', subtitle: 'v6 · HarnessAgent', engine: 'HarnessTravelEngine', footer: 'v6 · AgentScope Harness + 6 Subagents + ObservabilityHook', color: '#1b6b63' }
     };
     let currentVersion = 'v3';
     function nextTraceId() {
@@ -890,15 +991,18 @@
     let activeStreamState = null;
 
     const TASK_SIGNAL_MARKER = '__EVENT__:TASKS_UPDATED';
-    const PROGRESS_LINE_RE = /^\s*(?:[✨🧠🛠️📋🤔⏰📡🔄⏹]|🎉\s*正在为您汇总结果|✅\s*[^\n]*处理完毕)/;
+    const V6_EVENT_PREFIX = '__V6_EVENT__:';
+    const PROGRESS_LINE_RE = /^\s*(?:✨\s*\[|🧠\s*(?:\[?第\s*\d+|调度者)|🛠️\s*(?:调用工具[:：]|准备调用工具[:：])|📋\s*委派专家[:：]|🤔\s*红豆还|⏰\s*规划轮次|📡|🔄\s*(?:工具|专家)返回异常[:：]|⏹\s*已停止|🎉\s*正在为您汇总结果|✅\s*[^\n]*处理完毕)/u;
     const FINAL_BANNER_RE = /^\s*🎉\s*最终规划完成[：:]\s*\n?/;
 
     function createStreamState(responseWrapper) {
         const textRoot = responseWrapper.querySelector('.text-content');
-        textRoot.innerHTML = '<div class="stream-progress-list"></div><div class="markdown-body"></div>';
+        textRoot.innerHTML = '<div class="stream-progress-list"></div><div class="v6-stage"></div><div class="markdown-body"></div>';
         return {
             responseWrapper,
             progressEl: textRoot.querySelector('.stream-progress-list'),
+            v6StageEl: textRoot.querySelector('.v6-stage'),
+            v6Tree: null,
             answerEl: textRoot.querySelector('.markdown-body'),
             rawAnswerText: '',
             renderedChars: 0,
@@ -921,6 +1025,244 @@
         chatContainer.scrollTop = chatContainer.scrollHeight;
     }
 
+    function formatDurationSec(ms) {
+        if (ms == null || ms < 0) return '';
+        if (ms < 1000) return Math.max(1, ms) + 'ms';
+        return (ms / 1000).toFixed(1) + 's';
+    }
+
+    function ensureV6Tree(state) {
+        if (state.v6Tree) return state.v6Tree;
+        const dispatchEl = document.createElement('div');
+        dispatchEl.className = 'v6-dispatch-bar';
+        dispatchEl.style.display = 'none';
+
+        const treeEl = document.createElement('details');
+        treeEl.className = 'v6-exec-tree';
+        treeEl.open = true;
+        treeEl.style.display = 'none';
+
+        const summaryEl = document.createElement('summary');
+        summaryEl.innerHTML = '<span class="v6-exec-summary-left"><span class="v6-exec-caret">▶</span><span class="v6-exec-summary-text">专家协同查证中…</span></span><span class="v6-exec-summary-right"></span>';
+        const bodyEl = document.createElement('div');
+        bodyEl.className = 'v6-exec-tree-body';
+        treeEl.appendChild(summaryEl);
+        treeEl.appendChild(bodyEl);
+
+        state.v6StageEl.appendChild(dispatchEl);
+        state.v6StageEl.appendChild(treeEl);
+
+        state.v6Tree = {
+            dispatchEl,
+            treeEl,
+            summaryTextEl: summaryEl.querySelector('.v6-exec-summary-text'),
+            summaryRightEl: summaryEl.querySelector('.v6-exec-summary-right'),
+            bodyEl,
+            agentsOrder: [],
+            subagents: new Map(),
+            toolCount: 0,
+            doneTools: 0,
+            startTime: Date.now(),
+            rootSynthesizing: false,
+            finalized: false
+        };
+        return state.v6Tree;
+    }
+
+    function updateV6Summary(tree) {
+        if (!tree || tree.finalized) return;
+        const totalSubs = tree.subagents.size;
+        let doneSubs = 0;
+        tree.subagents.forEach(s => { if (s.done) doneSubs++; });
+
+        if (tree.rootSynthesizing && totalSubs > 0 && doneSubs >= totalSubs) {
+            tree.summaryTextEl.textContent = '专家查证已完成，红豆总控正在汇总编排最终方案…';
+        } else if (totalSubs > 0) {
+            tree.summaryTextEl.textContent = `专家协同执行中（已完成 ${doneSubs}/${totalSubs} 位专家）`;
+        } else {
+            tree.summaryTextEl.textContent = '红豆调度执行中…';
+        }
+        tree.summaryRightEl.textContent = tree.toolCount > 0 ? `${tree.doneTools}/${tree.toolCount} 次工具调用` : '';
+    }
+
+    function finalizeV6Tree(state) {
+        const tree = state && state.v6Tree;
+        if (!tree || tree.finalized) return;
+        tree.finalized = true;
+        const totalSubs = tree.subagents.size;
+        const elapsed = Date.now() - tree.startTime;
+        if (totalSubs > 0 || tree.toolCount > 0) {
+            tree.summaryTextEl.textContent = `✅ ${totalSubs} 位专家协同完毕（共 ${tree.toolCount} 次工具调用）`;
+            tree.summaryRightEl.textContent = `${formatDurationSec(elapsed)} · 点击展开明细`;
+            tree.treeEl.open = false;
+        }
+    }
+
+    function ensureSubagentCard(tree, runId, agentName, taskText) {
+        const key = runId || agentName || 'root';
+        let sub = tree.subagents.get(key);
+        if (sub) return sub;
+
+        tree.treeEl.style.display = '';
+        const cardEl = document.createElement('div');
+        cardEl.className = 'v6-subagent-card';
+        const safeAgent = escapeHtml(agentName || key);
+        const titlePrefix = key === 'root' ? '🧠' : '📋';
+        const taskHtml = taskText
+            ? ` 正在规划任务：<span class="v6-agent-task">${escapeHtml(taskText)}</span>`
+            : ' 正在执行任务…';
+        cardEl.innerHTML = `
+            <div class="v6-subagent-head">
+                <span class="v6-subagent-title">${titlePrefix} <strong>${safeAgent}</strong>${taskHtml}</span>
+                <span class="v6-pill">⏳ 进行中</span>
+            </div>
+            <div class="v6-tool-list"></div>
+        `;
+        tree.bodyEl.appendChild(cardEl);
+
+        sub = {
+            runId: key,
+            agent: agentName || key,
+            cardEl,
+            pillEl: cardEl.querySelector('.v6-pill'),
+            toolListEl: cardEl.querySelector('.v6-tool-list'),
+            toolGroups: new Map(),
+            callLookup: new Map(),
+            done: false
+        };
+        tree.subagents.set(key, sub);
+        return sub;
+    }
+
+    function renderToolGroup(group) {
+        const verb = escapeHtml(group.verb || '查询');
+        const label = escapeHtml(group.label || group.tool);
+        if (group.calls.length === 1) {
+            const c = group.calls[0];
+            const detailPart = c.detail ? `，<span class="v6-tool-detail">${verb} ${escapeHtml(c.detail)}</span>` : '';
+            const badge = c.done
+                ? (c.success ? `✅ ${formatDurationSec(c.durationMs)}` : `⚠ 异常`)
+                : '⏳';
+            const badgeCls = c.done ? (c.success ? 'v6-pill done' : 'v6-pill error') : 'v6-pill';
+            group.rowEl.innerHTML = `
+                <div class="v6-tool-main">
+                    <span class="v6-tool-text">🔧 正在调用「<span class="v6-tool-label">${label}</span>」${detailPart}</span>
+                    <span class="${badgeCls}">${badge}</span>
+                </div>
+            `;
+            return;
+        }
+        let doneCount = 0;
+        let failCount = 0;
+        let maxMs = 0;
+        for (const c of group.calls) {
+            if (c.done) {
+                doneCount++;
+                if (!c.success) failCount++;
+                if (c.durationMs > maxMs) maxMs = c.durationMs;
+            }
+        }
+        const allDone = doneCount === group.calls.length;
+        const badgeCls = allDone ? (failCount > 0 ? 'v6-pill error' : 'v6-pill done') : 'v6-pill';
+        const badgeText = allDone
+            ? (failCount > 0 ? `⚠ ${doneCount - failCount}/${group.calls.length}` : `✅ ${group.calls.length} 次 · ${formatDurationSec(maxMs)}`)
+            : `⏳ ${doneCount}/${group.calls.length}`;
+        const chipsHtml = group.calls.map(c => {
+            const cls = c.done ? (c.success ? 'v6-tool-chip done' : 'v6-tool-chip error') : 'v6-tool-chip';
+            const icon = c.done ? (c.success ? '✓' : '!') : '·';
+            const text = c.detail || c.callId;
+            return `<span class="${cls}">${escapeHtml(text)} ${icon}</span>`;
+        }).join('');
+        group.rowEl.innerHTML = `
+            <div class="v6-tool-main">
+                <span class="v6-tool-text">🔧 正在调用「<span class="v6-tool-label">${label}</span>」<span class="v6-tool-detail">（已合并同类检索 × ${group.calls.length}）</span></span>
+                <span class="${badgeCls}">${badgeText}</span>
+            </div>
+            <div class="v6-tool-chips">${chipsHtml}</div>
+        `;
+    }
+
+    function handleV6Event(state, evt) {
+        if (!state || !evt || !evt.type) return;
+        if (evt.type === 'clear_preamble') {
+            state.rawAnswerText = '';
+            state.renderedChars = 0;
+            if (state.answerEl) state.answerEl.innerHTML = '';
+            return;
+        }
+        const tree = ensureV6Tree(state);
+        if (evt.type === 'dispatch') {
+            if (Array.isArray(evt.agents)) {
+                for (const a of evt.agents) {
+                    if (a && !tree.agentsOrder.includes(a)) tree.agentsOrder.push(a);
+                }
+            }
+            if (tree.agentsOrder.length > 0) {
+                tree.dispatchEl.style.display = '';
+                const pills = tree.agentsOrder.map(a => `<span class="v6-dispatch-pill">${escapeHtml(a)}</span>`).join('');
+                tree.dispatchEl.innerHTML = `<span>🧠 总控正在唤醒专家：</span>${pills}`;
+            }
+            tree.treeEl.style.display = '';
+            updateV6Summary(tree);
+        } else if (evt.type === 'root_thinking') {
+            tree.rootSynthesizing = true;
+            updateV6Summary(tree);
+        } else if (evt.type === 'subagent_start') {
+            ensureSubagentCard(tree, evt.runId, evt.agent, evt.task);
+            updateV6Summary(tree);
+        } else if (evt.type === 'subagent_done') {
+            const sub = ensureSubagentCard(tree, evt.runId, evt.agent, '');
+            sub.done = true;
+            const ok = evt.success !== false;
+            sub.cardEl.classList.add(ok ? 'done' : 'error');
+            sub.pillEl.className = ok ? 'v6-pill done' : 'v6-pill error';
+            sub.pillEl.textContent = ok ? `✅ ${formatDurationSec(evt.durationMs)}` : '⚠ 异常';
+            updateV6Summary(tree);
+        } else if (evt.type === 'tool_start') {
+            const sub = ensureSubagentCard(tree, evt.runId, evt.agent === 'travel-harness-v6' ? 'Orchestrator' : evt.agent, '');
+            const toolKey = evt.tool || 'unknown';
+            let group = sub.toolGroups.get(toolKey);
+            if (!group) {
+                const rowEl = document.createElement('div');
+                rowEl.className = 'v6-tool-row';
+                sub.toolListEl.appendChild(rowEl);
+                group = { tool: toolKey, label: evt.label || toolKey, verb: evt.verb || '查询', rowEl, calls: [] };
+                sub.toolGroups.set(toolKey, group);
+            }
+            const callEntry = {
+                callId: evt.callId || (toolKey + '-' + group.calls.length),
+                detail: evt.detail || '',
+                done: false,
+                success: true,
+                durationMs: 0
+            };
+            group.calls.push(callEntry);
+            sub.callLookup.set(callEntry.callId, { group, callEntry });
+            tree.toolCount++;
+            renderToolGroup(group);
+            updateV6Summary(tree);
+        } else if (evt.type === 'tool_done') {
+            const sub = tree.subagents.get(evt.runId || evt.agent || 'root');
+            if (sub) {
+                const record = sub.callLookup.get(evt.callId);
+                if (record) {
+                    record.callEntry.done = true;
+                    record.callEntry.success = evt.success !== false;
+                    record.callEntry.durationMs = evt.durationMs || 0;
+                    tree.doneTools++;
+                    renderToolGroup(record.group);
+                    updateV6Summary(tree);
+                }
+            }
+        }
+        chatContainer.scrollTop = chatContainer.scrollHeight;
+    }
+
+    function parseTableRow(line) {
+        const inner = line.replace(/^\|/, '').replace(/\|$/, '');
+        return inner.split('|').map(c => c.trim());
+    }
+
     function renderMarkdown(md) {
         if (!md) return '';
         const escaped = escapeHtml(md).replace(/\r\n?/g, '\n');
@@ -928,6 +1270,7 @@
         const html = [];
         let listType = null;
         let paraLines = [];
+        let tableLines = [];
 
         const flushPara = () => {
             if (paraLines.length > 0) {
@@ -941,14 +1284,47 @@
                 listType = null;
             }
         };
+        const flushTable = () => {
+            if (tableLines.length === 0) return;
+            if (tableLines.length >= 2 && /^\|?[\s:-]+(?:\|[\s:-]+)+\|?$/.test(tableLines[1])) {
+                const headers = parseTableRow(tableLines[0]);
+                const bodyRows = tableLines.slice(2).map(parseTableRow);
+                let tbl = '<div class="md-table-wrap"><table><thead><tr>'
+                    + headers.map(h => '<th>' + formatInlineMd(h) + '</th>').join('')
+                    + '</tr></thead>';
+                if (bodyRows.length > 0) {
+                    tbl += '<tbody>' + bodyRows.map(row =>
+                        '<tr>' + headers.map((_, idx) => '<td>' + formatInlineMd(row[idx] || '') + '</td>').join('') + '</tr>'
+                    ).join('') + '</tbody>';
+                }
+                tbl += '</table></div>';
+                html.push(tbl);
+            } else {
+                for (const tl of tableLines) {
+                    paraLines.push(tl);
+                }
+                flushPara();
+            }
+            tableLines = [];
+        };
 
         for (const rawLine of lines) {
             const line = rawLine.trimEnd();
             const trimmed = line.trim();
 
+            if (tableLines.length > 0 && !(trimmed.startsWith('|') && trimmed.includes('|'))) {
+                flushTable();
+            }
+
             if (!trimmed) {
                 flushPara();
                 flushList();
+                continue;
+            }
+            if (trimmed.startsWith('|') && trimmed.indexOf('|', 1) > 0) {
+                flushPara();
+                flushList();
+                tableLines.push(trimmed);
                 continue;
             }
             const bannerMatch = trimmed.match(/^═{2,}\s*(.+?)\s*═{2,}$/);
@@ -964,12 +1340,12 @@
                 html.push('<hr>');
                 continue;
             }
-            const hMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+            const hMatch = trimmed.match(/^(#{1,4})(?:\s+|(?=[^\s#\d]))(.+)$/);
             if (hMatch) {
                 flushPara();
                 flushList();
-                const tag = 'h' + Math.min(4, hMatch[1].length + 1);
-                html.push('<' + tag + '>' + formatInlineMd(hMatch[2]) + '</' + tag + '>');
+                const tag = 'h' + Math.min(4, Math.max(2, hMatch[1].length + 1));
+                html.push('<' + tag + '>' + formatInlineMd(hMatch[2].trim()) + '</' + tag + '>');
                 continue;
             }
             const ulMatch = trimmed.match(/^(?:[-*]|·)\s+(.+)$/);
@@ -997,6 +1373,7 @@
             flushList();
             paraLines.push(trimmed);
         }
+        flushTable();
         flushPara();
         flushList();
         return html.join('');
@@ -1034,14 +1411,25 @@
             state.pendingOpenTasksModal = true;
             return;
         }
+        if (trimmed.startsWith(V6_EVENT_PREFIX)) {
+            try {
+                const evt = JSON.parse(trimmed.slice(V6_EVENT_PREFIX.length));
+                handleV6Event(state, evt);
+            } catch (e) {
+                console.warn('Invalid V6 SSE event:', trimmed, e);
+            }
+            return;
+        }
         const finalMatch = data.match(FINAL_BANNER_RE);
         if (finalMatch) {
+            finalizeV6Tree(state);
             if (!state.bannerShown) {
                 state.bannerShown = true;
                 const banner = document.createElement('div');
                 banner.className = 'final-plan-banner';
                 banner.textContent = '🎉 最终规划完成';
-                state.progressEl.appendChild(banner);
+                const host = state.v6Tree ? state.v6StageEl : state.progressEl;
+                host.appendChild(banner);
             }
             const body = data.slice(finalMatch[0].length);
             enqueueAnswerText(state, body);
@@ -1080,7 +1468,7 @@
         currentResponseWrapper = responseWrapper;
         currentAgentName = agentName;
         isStreaming = true;
-        stopBtn.disabled = currentVersion !== 'v3';
+        stopBtn.disabled = currentVersion !== 'v3' && currentVersion !== 'v6';
         try {
             const res = await fetch(sseUrl, {
                 headers: authHeaders({ 'Accept': 'text/event-stream' }),

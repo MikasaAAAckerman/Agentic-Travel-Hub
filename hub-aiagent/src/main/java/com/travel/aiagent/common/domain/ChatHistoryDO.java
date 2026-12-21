@@ -13,7 +13,7 @@ import java.time.LocalDateTime;
  * <p>它<b>不是</b>执行明细：subAgent 的中间输出不在这里，去 {@code llm_call_log}
  * 按 {@code chat_id}（即本表 {@code id}）查。
  *
- * <p>字段写入时机（每个字段只写一次）：
+ * <p>字段写入时机（输入与有效回复写定后不再修改，摘要合并时允许重绑 compacted_by）：
  * <ul>
  *   <li>{@code userId / sessionId / traceId / userInput / createdAt} —— 请求进入时 INSERT</li>
  *   <li>{@code finalReply / finishReason / inputToken / outputToken / finishedAt} —— 收尾时 UPDATE</li>

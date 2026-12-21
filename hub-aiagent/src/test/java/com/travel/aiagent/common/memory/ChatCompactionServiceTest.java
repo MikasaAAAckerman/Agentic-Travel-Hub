@@ -1,15 +1,26 @@
 package com.travel.aiagent.common.memory;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.travel.aiagent.common.domain.ChatHistoryCompactDO;
 import com.travel.aiagent.common.domain.ChatHistoryDO;
 import com.travel.aiagent.common.repository.ChatHistoryRepository;
+import com.travel.aiagent.common.repository.ChatHistoryRepository.HistorySnapshot;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.LongStream;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -18,6 +29,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 @DisplayName("ChatCompactionService：只压最老前缀、保留最近几轮")
@@ -29,6 +41,7 @@ class ChatCompactionServiceTest {
     /** 覆写 callModel，避免 mock ChatClient 的流式 API */
     static class StubService extends ChatCompactionService {
         String reply = "用户要避开海鲜；已确认 3 家餐厅。";
+        final List<String> prompts = new ArrayList<>();
 
         StubService(ChatHistoryRepository repository) {
             super(repository, mock(ChatClient.class));
@@ -36,6 +49,7 @@ class ChatCompactionServiceTest {
 
         @Override
         protected String callModel(String prompt) {
+            prompts.add(prompt);
             return reply;
         }
     }
@@ -56,6 +70,98 @@ class ChatCompactionServiceTest {
                     .build());
         }
         return list;
+    }
+
+    private static List<ChatHistoryCompactDO> summaries(int n) {
+        return LongStream.range(0, n).mapToObj(i -> ChatHistoryCompactDO.builder()
+                .id(i + 1).beginId(i * 2 + 1).endId(i * 2 + 3).coveredRounds(2)
+                .content("历史摘要" + i).build()).toList();
+    }
+
+    @Test
+    @DisplayName("按当前轮次读取同一快照，无法确定边界或读取失败时只使用当前输入")
+    void loadBusinessHistory() {
+        var recent = rounds(7).subList(4, 7);
+        when(repository.readHistory("u", "s", 8L)).thenReturn(new HistorySnapshot(summaries(2), recent));
+        var history = service.loadHistory("u", "s", 8L);
+        assertThat(history.summary()).isEqualTo("历史摘要0\n\n历史摘要1");
+        assertThat(history.rounds()).containsExactlyElementsOf(recent);
+        when(repository.readHistory("u", "s", 9L)).thenThrow(new IllegalStateException("查询失败"));
+        assertThat(service.loadHistory("u", "s", 9L).rounds()).isEmpty();
+        assertThat(service.loadHistory("u", "s", null).rounds()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("消费量不触发业务压缩，历史正文超预算才压前缀并参考旧摘要")
+    void compactOnlyConversationText() {
+        var recent = rounds(12).subList(2, 12);
+        recent.get(0).setInputToken(100000);
+        when(repository.readHistory("u", "s", Long.MAX_VALUE)).thenReturn(new HistorySnapshot(summaries(1), recent));
+        service.compactHistory("u", "s");
+        assertThat(service.prompts).isEmpty();
+        recent.get(9).setFinalReply("长".repeat(ChatCompactionService.THRESHOLD_TOKENS));
+        service.compactHistory("u", "s");
+        assertThat(service.prompts).singleElement().asString().contains("历史摘要0", "u3", "a5").doesNotContain("u6", "长长长");
+        verify(repository).saveCompaction("u", "s", recent.subList(0, 3), service.reply);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"增量,400", "合并,1200"})
+    @DisplayName("去除首尾空白后恰好达到上限，完整保存摘要")
+    void acceptsExactLimit(String stage, int limit) {
+        var old = summaries(stage.equals("合并") ? ChatCompactionService.MAX_SUMMARIES : 0);
+        var recent = rounds(ChatCompactionService.MAX_VISIBLE_ROUNDS + 1);
+        when(repository.readHistory("u", "s", Long.MAX_VALUE)).thenReturn(new HistorySnapshot(old, recent));
+        String text = "摘".repeat(limit);
+        service.reply = "\n" + text + "　";
+        service.compactHistory("u", "s");
+        if (old.isEmpty()) {
+            verify(repository).saveCompaction(eq("u"), eq("s"), anyList(), eq(text));
+        } else {
+            verify(repository).mergeSummaries(eq("u"), eq("s"), anyList(), eq(text));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"增量,400,401", "合并,1200,1201", "增量,400,0", "合并,1200,0"})
+    @DisplayName("空摘要和超长摘要只告警一次，不泄露正文、不改动数据库")
+    void rejectsInvalidSummary(String stage, int limit, int length) {
+        var old = summaries(stage.equals("合并") ? ChatCompactionService.MAX_SUMMARIES : 0);
+        when(repository.readHistory("u", "s", Long.MAX_VALUE)).thenReturn(
+                new HistorySnapshot(old, rounds(ChatCompactionService.MAX_VISIBLE_ROUNDS + 1)));
+        service.reply = length > 0 ? "私".repeat(length) : (old.isEmpty() ? null : " \n　");
+        Logger logger = (Logger) LoggerFactory.getLogger(ChatCompactionService.class);
+        ListAppender<ILoggingEvent> logs = new ListAppender<>();
+        logs.start();
+        logger.addAppender(logs);
+        try {
+            service.compactHistory("u", "s");
+            assertThat(logs.list).filteredOn(e -> e.getLevel() == Level.WARN).singleElement().satisfies(event ->
+                    assertThat(event.getFormattedMessage()).contains(stage + "摘要" + (length == 0 ? "为空" : "超长"),
+                            "userId=u", "sessionId=s", "actual=" + length, "limit=" + limit).doesNotContain("私"));
+        } finally {
+            logger.detachAppender(logs);
+            logs.stop();
+        }
+        assertThat(service.prompts).hasSize(1);
+        verify(repository).readHistory("u", "s", Long.MAX_VALUE);
+        verifyNoMoreInteractions(repository);
+    }
+
+    @Test
+    @DisplayName("摘要到达上限时只合并最早一批，空摘要和并发冲突不影响业务")
+    void mergeOnlyOldPrefix() {
+        var all = summaries(ChatCompactionService.MAX_SUMMARIES);
+        when(repository.readHistory("u", "s", Long.MAX_VALUE)).thenReturn(new HistorySnapshot(all, List.of()));
+        service.reply = " ";
+        service.compactHistory("u", "s");
+        verify(repository, never()).mergeSummaries(anyString(), anyString(), anyList(), anyString());
+        service.reply = "合并后的早期历史";
+        org.mockito.Mockito.doThrow(new IllegalStateException("并发冲突")).when(repository)
+                .mergeSummaries("u", "s", all.subList(0, 4), service.reply);
+        assertThatCode(() -> service.compactHistory("u", "s")).doesNotThrowAnyException();
+        verify(repository).mergeSummaries("u", "s", all.subList(0, 4), service.reply);
+        assertThat(service.prompts.get(1)).contains("历史摘要0", "历史摘要3").doesNotContain("历史摘要4");
     }
 
     @Test

@@ -7,6 +7,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.ResultSet;
@@ -44,8 +45,7 @@ public class ChatHistoryRepository {
     /**
      * 开一轮：用户输入已存在，先落一次。
      *
-     * <p>幂等：同一 {@code trace_id} 重复调用不会插第二行，仍然返回既有 id。
-     * （`DO UPDATE` 而不是 `DO NOTHING`，是为了让 `RETURNING` 在冲突时也能返回行。）
+     * <p>仅相同用户、窗口、输入允许复用同一链路；冲突时不得改变已有记录的归属。
      *
      * @return 本轮对话 id（即 chat_id）；写库失败返回 null（**不阻塞主流程**，记忆丢了比请求失败好）
      */
@@ -53,7 +53,10 @@ public class ChatHistoryRepository {
         String sql = """
                 INSERT INTO user_chat_history (user_id, session_id, trace_id, user_input)
                 VALUES (?, ?, ?, ?)
-                ON CONFLICT (trace_id) DO UPDATE SET user_id = EXCLUDED.user_id, session_id = EXCLUDED.session_id
+                ON CONFLICT (trace_id) DO UPDATE SET trace_id = EXCLUDED.trace_id
+                WHERE user_chat_history.user_id = EXCLUDED.user_id
+                  AND user_chat_history.session_id = EXCLUDED.session_id
+                  AND user_chat_history.user_input = EXCLUDED.user_input
                 RETURNING id
                 """;
         try {
@@ -123,8 +126,39 @@ public class ChatHistoryRepository {
 
     /** 某用户 + 某窗口的全部摘要（正序） */
     public List<ChatHistoryCompactDO> findCompacts(String userId, String sessionId) {
-        String sql = "SELECT * FROM user_chat_history_compact WHERE user_id = ? AND session_id = ? ORDER BY id";
+        String sql = "SELECT * FROM user_chat_history_compact WHERE user_id = ? AND session_id = ? ORDER BY begin_id, id";
         return jdbcTemplate.query(sql, compactRowMapper, userId, sessionId);
+    }
+
+    public record HistorySnapshot(List<ChatHistoryCompactDO> summaries, List<ChatHistoryDO> rounds) {}
+
+    /** 约束溯源只取同窗口已完成的用户原话，压缩过的轮次也可回查，不把摘要当证据。 */
+    public List<String> constraintInputs(String userId, String sessionId, long beforeId) {
+        return jdbcTemplate.queryForList("""
+                SELECT user_input FROM (
+                    SELECT id, user_input FROM user_chat_history
+                    WHERE user_id = ? AND session_id = ? AND id < ?
+                      AND finish_reason IN ('FINISH', 'CLARIFY') AND final_reply IS NOT NULL
+                    ORDER BY id DESC LIMIT 24
+                ) recent ORDER BY id
+                """, String.class, userId, sessionId, beforeId);
+    }
+
+    /** 两次查询共享同一个数据库快照，避免压缩提交恰好落在两次读取之间。摘要区间右端不含。 */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public HistorySnapshot readHistory(String userId, String sessionId, long beforeId) {
+        List<ChatHistoryCompactDO> summaries = jdbcTemplate.query("""
+                SELECT * FROM user_chat_history_compact
+                WHERE user_id = ? AND session_id = ? AND end_id <= ?
+                ORDER BY begin_id, id
+                """, compactRowMapper, userId, sessionId, beforeId);
+        List<ChatHistoryDO> rounds = jdbcTemplate.query("""
+                SELECT * FROM user_chat_history
+                WHERE user_id = ? AND session_id = ? AND id < ? AND compacted_by IS NULL
+                  AND finish_reason IN ('FINISH', 'CLARIFY') AND final_reply IS NOT NULL
+                ORDER BY id
+                """, historyRowMapper, userId, sessionId, beforeId);
+        return new HistorySnapshot(summaries, rounds);
     }
 
     /** 可见原文中**最早**的 N 条（压缩只吃前缀，保证摘要永远排在最前） */
@@ -169,35 +203,60 @@ public class ChatHistoryRepository {
     public long saveCompaction(String userId, String sessionId, List<ChatHistoryDO> covered, String content) {
         long beginId = covered.get(0).getId();
         long endId = covered.get(covered.size() - 1).getId() + 1;
+        long compactId = insertSummary(userId, sessionId, content, beginId, endId, covered.size());
 
+        // 精确标记模型看到的轮次，不能连带遮蔽区间内被过滤或迟到收尾的请求。
+        Long[] ids = covered.stream().map(ChatHistoryDO::getId).toArray(Long[]::new);
+        int rows = jdbcTemplate.update("""
+                UPDATE user_chat_history SET compacted_by = ?, compacted_at = now()
+                WHERE user_id = ? AND session_id = ? AND id = ANY (?::bigint[])
+                  AND compacted_by IS NULL AND final_reply IS NOT NULL
+                """, compactId, userId, sessionId, ids);
+        if (rows != covered.size()) {
+            throw new IllegalStateException("待压缩轮次已变化，回滚本次压缩");
+        }
+        return compactId;
+    }
+
+    /** 摘要不原地覆盖。按旧摘要 ID 做并发校验，换绑原文并移除被替代的摘要，任一步不符均回滚。 */
+    @Transactional
+    public void mergeSummaries(String userId, String sessionId, List<ChatHistoryCompactDO> old, String content) {
+        Long[] ids = old.stream().map(ChatHistoryCompactDO::getId).toArray(Long[]::new);
+        int count = old.stream().mapToInt(ChatHistoryCompactDO::getCoveredRounds).sum();
+        int removed = jdbcTemplate.update("""
+                DELETE FROM user_chat_history_compact
+                WHERE user_id = ? AND session_id = ? AND id = ANY (?::bigint[])
+                """, userId, sessionId, ids);
+        if (removed != old.size()) {
+            throw new IllegalStateException("待合并摘要已变化，回滚本次合并");
+        }
+        long endId = old.stream().mapToLong(ChatHistoryCompactDO::getEndId).max().orElseThrow();
+        long newId = insertSummary(userId, sessionId, content, old.get(0).getBeginId(), endId, count);
+        int rebound = jdbcTemplate.update("""
+                UPDATE user_chat_history SET compacted_by = ?
+                WHERE user_id = ? AND session_id = ? AND compacted_by = ANY (?::bigint[])
+                """, newId, userId, sessionId, ids);
+        if (rebound != count) {
+            throw new IllegalStateException("摘要覆盖的原文数量不符，回滚本次合并");
+        }
+    }
+
+    private long insertSummary(String userId, String sessionId, String content, long beginId, long endId, int count) {
         String insertSql = """
                 INSERT INTO user_chat_history_compact (user_id, session_id, content, begin_id, end_id, covered_rounds)
                 VALUES (?, ?, ?, ?, ?, ?) RETURNING id
                 """;
         Long compactId = jdbcTemplate.queryForObject(insertSql, Long.class,
-                userId, sessionId, content, beginId, endId, covered.size());
+                userId, sessionId, content, beginId, endId, count);
         if (compactId == null) {
             throw new IllegalStateException("插入摘要失败，未返回 id");
         }
 
-        // 必须与 findVisibleOldest 的口径一致：只遮蔽"被总结过"的行。
-        // 少了 final_reply IS NOT NULL，区间内的失败轮/半截轮也会被标记，
-        // 导致 rows != covered.size() 永远抛异常、每次压缩都回滚。
-        String markSql = """
-                UPDATE user_chat_history SET compacted_by = ?, compacted_at = now()
-                WHERE user_id = ? AND session_id = ? AND id >= ? AND id < ?
-                  AND compacted_by IS NULL
-                  AND final_reply IS NOT NULL
-                """;
-        int rows = jdbcTemplate.update(markSql, compactId, userId, sessionId, beginId, endId);
-        if (rows != covered.size()) {
-            throw new IllegalStateException("遮蔽行数不符 | 期望=" + covered.size() + " | 实际=" + rows
-                    + " | 说明区间已被并发压缩");
-        }
         return compactId;
     }
 
     /** 清空某个用户下指定对话窗口的记录（先删摘要再删原文，避免悬挂的 compacted_by） */
+    @Transactional
     public void clearSession(String userId, String sessionId) {
         jdbcTemplate.update("DELETE FROM user_chat_history_compact WHERE user_id = ? AND session_id = ?", userId, sessionId);
         jdbcTemplate.update("DELETE FROM user_chat_history WHERE user_id = ? AND session_id = ?", userId, sessionId);
