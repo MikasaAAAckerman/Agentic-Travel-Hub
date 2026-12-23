@@ -7,6 +7,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * 本地多路召回通道（工具知识库）。
@@ -50,6 +51,14 @@ public class LocalToolRagChannel implements ToolRagChannel {
     @Override
     public List<Document> retrieve(Query query) {
         return hybridRagRetriever.retrieve(query.text(), TOOL_SOURCE);
+    }
+
+    @Override
+    public List<Document> retrieveCandidates(Query query, Set<String> allowed) {
+        // 全库前五名可能全是其他专家的工具。先过滤，再精排，最后由调用方按工具名去重和截断。
+        var candidates = hybridRagRetriever.recall(query.text(), TOOL_SOURCE).stream()
+                .filter(doc -> allowed.contains(ToolRagChannel.toolName(doc))).toList();
+        return hybridRagRetriever.rerank(query.text(), candidates);
     }
 
     @Override

@@ -70,14 +70,7 @@ public class HybridRagRetriever {
      * @return 合并去重 + 重排后的最终 TopK 文档
      */
     public List<Document> retrieve(String queryText, RagSourceConfig cfg) {
-        List<Document> candidates = recall(queryText, cfg);
-
-        // 重排（配置了 tool-rerank.model 才启用）：Cross-Encoder 对 (query, 候选) 逐对精排
-        ToolReranker toolReranker = toolRerankerProvider.getIfAvailable();
-        if (toolReranker != null) {
-            candidates = toolReranker.rerank(queryText, candidates);
-            log.info("[HybridRag] 重排完成 | source={} | count={}", cfg.name(), candidates.size());
-        }
+        List<Document> candidates = rerank(queryText, recall(queryText, cfg));
 
         // 截断到最终 TopK
         if (candidates.size() > cfg.finalTopK()) {
@@ -88,6 +81,12 @@ public class HybridRagRetriever {
         return candidates;
     }
 
+    List<Document> rerank(String queryText, List<Document> candidates) {
+        if (candidates.isEmpty()) return candidates;
+        ToolReranker reranker = toolRerankerProvider.getIfAvailable();
+        return reranker == null ? candidates : reranker.rerank(queryText, candidates);
+    }
+
     /**
      * 只做召回（Dense + Sparse + 合并去重），<b>不重排、不截断</b>。
      *
@@ -95,7 +94,7 @@ public class HybridRagRetriever {
      * 再统一重排（见 PdfRagChannel 的文本路 + 图片路融合）。
      */
     public List<Document> recall(String queryText, RagSourceConfig cfg) {
-        log.info("[HybridRag] 召回开始 | source={} | query={}", cfg.name(), queryText);
+        log.info("[HybridRag] 召回开始 | source={} | queryChars={}", cfg.name(), queryText.length());
 
         // 1. Dense 召回：PGVector 向量检索
         List<Document> denseResults = denseRetrieve(queryText, cfg);

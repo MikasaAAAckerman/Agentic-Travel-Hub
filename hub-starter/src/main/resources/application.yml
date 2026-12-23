@@ -108,6 +108,11 @@ management:
 # channel: local   - 使用本地 PGVector + BM25 多路召回
 tool-rag:
   channel: local
+  # 仅影响 v6 的五个查询专家；常驻工具不占名额，关闭即可恢复按领域全量挂载。
+  v6:
+    enabled: true
+    top-k: 5
+    timeout-ms: 3000
 
 # Tool 工具召回重排配置（可选）：配置了 tool-rerank.model 才会启用重排
 # model 引用模型池路径 {provider}.models.{modelKey}，例：qwen.models.qwen3.7-text-rerank

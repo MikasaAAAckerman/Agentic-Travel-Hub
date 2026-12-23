@@ -1,8 +1,10 @@
 package com.travel.aiagent.v6.agent;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.travel.aiagent.common.core.rag.ToolRagChannel;
 import com.travel.aiagent.task.TravelTaskTools;
 import com.travel.aiagent.v6.hook.ObservabilityHook;
+import com.travel.aiagent.v6.hook.ToolRagHook;
 import com.travel.aiagent.v6.tool.SpringAiToolBridge;
 import com.travel.aiagent.v6.tool.TravelRagTool;
 import com.travel.aiagent.v6.tool.TravelTaskToolAdapter;
@@ -21,8 +23,10 @@ import io.agentscope.core.tool.Toolkit;
 import io.agentscope.harness.agent.HarnessAgent;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -53,6 +57,7 @@ public class TravelSubagentCatalog {
     private final AttractionAndEntertainmentTool entertainmentTool;
     private final TavilySearchTool tavilySearchTool;
     private final SpringAiToolBridge toolBridge;
+    private final ToolRagHook toolRagHook;
 
     @Autowired
     public TravelSubagentCatalog(
@@ -66,7 +71,15 @@ public class TravelSubagentCatalog {
             ObjectProvider<AmapPOISearchTool> amapPOISearchToolProvider,
             ObjectProvider<AttractionAndEntertainmentTool> entertainmentToolProvider,
             ObjectProvider<TavilySearchTool> tavilySearchToolProvider,
-            ObjectProvider<ObjectMapper> objectMapperProvider) {
+            ObjectProvider<ObjectMapper> objectMapperProvider,
+            ObjectProvider<ToolRagChannel> channelProvider,
+            @Value("${tool-rag.v6.enabled:true}") boolean enabled,
+            @Value("${tool-rag.v6.top-k:5}") int topK,
+            @Value("${tool-rag.v6.timeout-ms:3000}") long timeoutMs) {
+        var channel = enabled ? getIfAvailable(channelProvider) : null;
+        // 业务侧指定常驻的资料查询与联网兜底工具；检索模块不感知具体旅行领域。
+        this.toolRagHook = channel == null ? null : new ToolRagHook(channel,
+                Set.of("webSearchTool", "searchTravelKnowledge"), topK, Duration.ofMillis(timeoutMs));
         this.travelTaskToolAdapter = Objects.requireNonNull(travelTaskToolAdapter, "travelTaskToolAdapter must not be null");
         this.travelRagTool = getIfAvailable(travelRagToolProvider);
         this.weatherOutfitTool = getIfAvailable(weatherOutfitToolProvider);
@@ -91,6 +104,7 @@ public class TravelSubagentCatalog {
                                  ObjectMapper objectMapper) {
         this.travelTaskToolAdapter = Objects.requireNonNull(travelTaskToolAdapter, "travelTaskToolAdapter must not be null");
         this.travelRagTool = travelRagTool;
+        this.toolRagHook = null;
         this.weatherOutfitTool = null;
         this.restaurantSearchTool = null;
         this.hotelBookingTool = null;
@@ -196,6 +210,10 @@ public class TravelSubagentCatalog {
                 .model(subagentModel)
                 .toolkit(spec.toolkitSupplier().get())
                 .maxIters(DEFAULT_SUBAGENT_MAX_ITERS);
+        // 工厂每次创建独立专家和工具包；主控及固定的行程读写工具不参与动态筛选。
+        if (toolRagHook != null && !TravelTaskTools.GROUP_NAME.equals(spec.name())) {
+            builder.hook(toolRagHook);
+        }
         if (hook != null) {
             builder.hook(hook);
         }

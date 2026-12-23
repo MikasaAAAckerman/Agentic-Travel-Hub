@@ -1,6 +1,7 @@
 package com.travel.aiagent.v6;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.travel.aiagent.common.core.rag.ToolRagChannel;
 import com.travel.aiagent.common.domain.ChatHistoryDO;
 import com.travel.aiagent.common.memory.ChatCompactionService;
 import com.travel.aiagent.common.metrics.AgentMetrics;
@@ -10,7 +11,10 @@ import com.travel.aiagent.task.TravelTaskReadExecutor;
 import com.travel.aiagent.task.TravelTaskRepository;
 import com.travel.aiagent.task.TravelTaskTools;
 import com.travel.aiagent.v6.agent.TravelSubagentCatalog;
+import com.travel.aiagent.v6.tool.TravelRagTool;
 import com.travel.aiagent.v6.tool.TravelTaskToolAdapter;
+import com.travel.hubtools.client.TavilyApiClient;
+import com.travel.hubtools.tool.search.TavilySearchTool;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
 import io.agentscope.core.message.TextBlock;
@@ -26,6 +30,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.ai.document.Document;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.core.env.MapPropertySource;
 import reactor.core.publisher.Flux;
 
 import java.nio.file.Path;
@@ -35,6 +42,7 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -181,8 +189,51 @@ class HarnessConversationMemoryTest {
         assertThat(texts(reviewer.calls.get(1))).contains("共 1 条", "已保存两条").doesNotContain("历史提问");
     }
 
+    @Test
+    @DisplayName("同一专家两次派发各自裁剪，真实模型看到的工具随任务变化，工具往返不重复检索")
+    void selectsSchemasPerDelegation() {
+        var channel = mock(ToolRagChannel.class);
+        var queries = new CopyOnWriteArrayList<String>();
+        when(channel.retrieveCandidates(any(), any())).thenAnswer(invocation -> {
+            queries.add(invocation.<org.springframework.ai.rag.Query>getArgument(0).text());
+            return List.of(new Document("[TOOL_BEAN_NAME: deleteTravelTask]"),
+                    new Document("[TOOL_BEAN_NAME: webSearchTool]"),
+                    new Document("[TOOL_BEAN_NAME: " + (queries.size() == 1 ? "newsSearchTool" : "travelGuideSearchTool") + "]"));
+        });
+        var root = new CapturingModel(
+                call("spawn-hotel-news", "agent_spawn", Map.of("agent_id", "HotelAgent", "task", "查询酒店新闻", "timeout_seconds", 0)),
+                call("spawn-hotel-guide", "agent_spawn", Map.of("agent_id", "HotelAgent", "task", "查找住宿攻略", "timeout_seconds", 0)),
+                call("spawn-task-query", "agent_spawn", Map.of("agent_id", TravelTaskTools.GROUP_NAME, "task", "查询行程", "timeout_seconds", 0)),
+                answer("汇总"));
+        var child = new CapturingModel(call("newsSearchTool", Map.of("query", "酒店新闻")), answer("新闻"),
+                answer("攻略"), answer("行程"));
+        try (var context = new AnnotationConfigApplicationContext()) {
+            context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("test", Map.of("tool-rag.v6.top-k", 1)));
+            context.registerBean(ToolRagChannel.class, () -> channel);
+            context.registerBean(TavilyApiClient.class, () -> mock(TavilyApiClient.class));
+            context.registerBean(TavilySearchTool.class, () -> mock(TavilySearchTool.class));
+            context.registerBean(TravelRagTool.class, () -> mock(TravelRagTool.class));
+            context.registerBean(TravelTaskToolAdapter.class, () -> new TravelTaskToolAdapter(mock(TravelTaskReadExecutor.class), tasks, new ObjectMapper()));
+            context.register(TravelSubagentCatalog.class);
+            context.refresh();
+            start(root, child, null, context.getBean(TravelTaskToolAdapter.class), context.getBean(TravelSubagentCatalog.class));
+            run("sess_a", 60L, "原始提问", history());
+        }
+        assertThat(queries).containsExactly("查询酒店新闻", "查找住宿攻略");
+        assertThat(child.schemas).hasSize(4);
+        assertThat(child.schemas.get(0)).containsExactlyInAnyOrder("newsSearchTool", "webSearchTool", "searchTravelKnowledge");
+        assertThat(child.schemas.get(1)).isEqualTo(child.schemas.get(0));
+        assertThat(child.schemas.get(2)).containsExactlyInAnyOrder("travelGuideSearchTool", "webSearchTool", "searchTravelKnowledge");
+        assertThat(child.schemas.get(3)).containsExactlyInAnyOrder("queryTravelTasks", "deleteTravelTask", "replacePendingTasks", "updateTravelTaskStatus");
+        assertThat(root.toolNames).contains("agent_spawn", "checkPlanBudget");
+    }
+
     private static ChatResponse call(String name, Map<String, Object> input) {
-        return ChatResponse.builder().content(List.of(new ToolUseBlock("call-" + name, name, input)))
+        return call("call-" + name, name, input);
+    }
+
+    private static ChatResponse call(String id, String name, Map<String, Object> input) {
+        return ChatResponse.builder().content(List.of(new ToolUseBlock(id, name, input)))
                 .finishReason("tool_calls").build();
     }
 
@@ -191,12 +242,16 @@ class HarnessConversationMemoryTest {
     }
 
     private void start(Model root, Model child, Model reviewer) {
-        when(repository.closeRound(anyLong(), anyString(), eq(ChatHistoryDO.FinishReason.FINISH), anyInt(), anyInt()))
-                .thenReturn(true);
         ObjectMapper mapper = new ObjectMapper();
         TravelTaskToolAdapter adapter = new TravelTaskToolAdapter(mock(TravelTaskReadExecutor.class),
                 tasks, mapper);
-        engine = new HarnessTravelEngine(root, child, adapter, new TravelSubagentCatalog(adapter, null, mapper),
+        start(root, child, reviewer, adapter, new TravelSubagentCatalog(adapter, null, mapper));
+    }
+
+    private void start(Model root, Model child, Model reviewer, TravelTaskToolAdapter adapter, TravelSubagentCatalog catalog) {
+        when(repository.closeRound(anyLong(), anyString(), eq(ChatHistoryDO.FinishReason.FINISH), anyInt(), anyInt()))
+                .thenReturn(true);
+        engine = new HarnessTravelEngine(root, child, adapter, catalog,
                 Tracer.NOOP, new AgentMetrics(new SimpleMeterRegistry()), new AgentSessionRegistry(), repository,
                 null, memory, workspace, 8, reviewer);
     }
@@ -226,6 +281,7 @@ class HarnessConversationMemoryTest {
     private static final class CapturingModel implements Model {
         private final List<List<Msg>> calls = new CopyOnWriteArrayList<>();
         private final List<String> toolNames = new CopyOnWriteArrayList<>();
+        private final List<List<String>> schemas = new CopyOnWriteArrayList<>();
         private final ChatResponse[] responses;
 
         CapturingModel(ChatResponse... responses) {
@@ -236,6 +292,7 @@ class HarnessConversationMemoryTest {
         public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
             calls.add(List.copyOf(messages));
             if (tools != null) {
+                schemas.add(tools.stream().map(ToolSchema::getName).toList());
                 tools.forEach(tool -> toolNames.add(tool.getName()));
             }
             return Flux.just(responses[calls.size() - 1]);

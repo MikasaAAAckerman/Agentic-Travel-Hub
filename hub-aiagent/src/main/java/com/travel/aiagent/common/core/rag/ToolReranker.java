@@ -90,7 +90,7 @@ public class ToolReranker {
 
             JSONArray results = extractResults(JSON.parseObject(resp));
             if (results == null) {
-                log.warn("[ToolRerank] 响应缺少 results 字段，返回原始候选 | query={}", query);
+                log.warn("[ToolRerank] 响应缺少 results 字段，返回原始候选");
                 return candidates;
             }
 
@@ -105,11 +105,10 @@ public class ToolReranker {
                     ranked.add(doc);
                 }
             }
-            log.info("[ToolRerank] 重排完成 | query={} | candidates={} | ranked={}",
-                    query, candidates.size(), ranked.size());
+            log.info("[ToolRerank] 重排完成 | candidates={} | ranked={}", candidates.size(), ranked.size());
             return ranked;
         } catch (Exception e) {
-            log.error("[ToolRerank] 重排异常，返回原始候选 | query={}", query, e);
+            log.error("[ToolRerank] 重排异常，返回原始候选 | cause={}", e.getClass().getSimpleName());
             return candidates;
         }
     }

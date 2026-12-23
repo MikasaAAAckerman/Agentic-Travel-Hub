@@ -37,7 +37,7 @@ public class BailianToolRagChannel implements ToolRagChannel {
 
     @Override
     public List<Document> retrieve(Query query) {
-        log.info("[ToolRag] 百炼通道召回 | query={}", query.text());
+        log.info("[ToolRag] 百炼通道召回 | queryChars={}", query.text().length());
         List<Document> documents = documentRetriever.retrieve(query);
         log.info("[ToolRag] 百炼通道召回完成 | count={}", documents.size());
         return documents;
